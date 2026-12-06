@@ -1,0 +1,132 @@
+import { keptRanges, toOutputTime, type Cut } from "./cuts";
+
+export type Word = { text: string; start: number; end: number };
+/** start/end are in source time. */
+export type CaptionLine = { id: string; words: Word[]; text: string; start: number; end: number };
+export type GroupOpts = { maxWords: number; maxDur: number };
+
+const MAX_GAP = 0.6;
+const DEFAULT_OPTS: GroupOpts = { maxWords: 3, maxDur: 1.2 };
+
+const joinText = (words: Word[]) => words.map((x) => x.text).join(" ");
+
+function lineId(start: number): string {
+  return `l${Math.round(start * 1000)}`;
+}
+
+/** Makes ids unique by suffixing repeats (deterministic). */
+function dedupeIds(lines: CaptionLine[]): CaptionLine[] {
+  const seen = new Map<string, number>();
+  return lines.map((l) => {
+    const n = seen.get(l.id) ?? 0;
+    seen.set(l.id, n + 1);
+    return n === 0 ? l : { ...l, id: `${l.id}-${n}` };
+  });
+}
+
+function makeLine(words: Word[]): CaptionLine {
+  return {
+    id: lineId(words[0].start),
+    words,
+    text: joinText(words),
+    start: words[0].start,
+    end: words[words.length - 1].end,
+  };
+}
+
+/** Groups words into short lines; new line at maxWords, maxDur, a gap > 0.6 s, or an approved cut between words. */
+export function groupWords(words: Word[], cuts: Cut[], opts: GroupOpts = DEFAULT_OPTS): CaptionLine[] {
+  const approved = cuts.filter((c) => c.state === "approved");
+  const groups: Word[][] = [];
+  let cur: Word[] = [];
+  for (const word of words) {
+    if (cur.length) {
+      const prev = cur[cur.length - 1];
+      const split =
+        cur.length >= opts.maxWords ||
+        word.end - cur[0].start > opts.maxDur ||
+        word.start - prev.end > MAX_GAP ||
+        approved.some((c) => c.start < word.start && c.end > prev.end);
+      if (split) {
+        groups.push(cur);
+        cur = [];
+      }
+    }
+    cur.push(word);
+  }
+  if (cur.length) groups.push(cur);
+  return dedupeIds(groups.map(makeLine));
+}
+
+/** Replaces the displayed text; word timings are kept as they were. */
+export function editText(lines: CaptionLine[], id: string, text: string): CaptionLine[] {
+  return lines.map((l) => (l.id === id ? { ...l, text } : l));
+}
+
+/** Splits a line before word `atWordIndex` (1..words.length-1); otherwise returns `lines` unchanged. */
+export function splitLine(lines: CaptionLine[], id: string, atWordIndex: number): CaptionLine[] {
+  const i = lines.findIndex((l) => l.id === id);
+  if (i < 0) return lines;
+  const line = lines[i];
+  if (atWordIndex < 1 || atWordIndex >= line.words.length) return lines;
+  const head = makeLine(line.words.slice(0, atWordIndex));
+  const tail = makeLine(line.words.slice(atWordIndex));
+  return dedupeIds([...lines.slice(0, i), { ...head, id: line.id }, tail, ...lines.slice(i + 1)]);
+}
+
+/** Merges a line with the one after it; no-op for the last line. */
+export function mergeWithNext(lines: CaptionLine[], id: string): CaptionLine[] {
+  const i = lines.findIndex((l) => l.id === id);
+  if (i < 0 || i >= lines.length - 1) return lines;
+  const a = lines[i];
+  const b = lines[i + 1];
+  const words = [...a.words, ...b.words];
+  const merged: CaptionLine = {
+    id: a.id,
+    words,
+    text: `${a.text} ${b.text}`,
+    start: a.start,
+    end: b.end,
+  };
+  return [...lines.slice(0, i), merged, ...lines.slice(i + 2)];
+}
+
+/** Shifts a line's start/end by the given seconds; the end never goes before the start. */
+export function nudge(lines: CaptionLine[], id: string, dStart: number, dEnd: number): CaptionLine[] {
+  return lines.map((l) => {
+    if (l.id !== id) return l;
+    const start = l.start + dStart;
+    return { ...l, start, end: Math.max(start, l.end + dEnd) };
+  });
+}
+
+/** Maps lines to output time through approved cuts: drops lines fully inside a cut, clips ones that straddle. */
+export function linesForOutput(
+  lines: CaptionLine[],
+  cuts: Cut[],
+  duration: number,
+): { line: CaptionLine; start: number; end: number }[] {
+  const kept = keptRanges(cuts, duration);
+  const result: { line: CaptionLine; start: number; end: number }[] = [];
+  for (const line of lines) {
+    const pieces = kept
+      .map((r) => ({ start: Math.max(r.start, line.start), end: Math.min(r.end, line.end) }))
+      .filter((p) => p.end > p.start || (p.end === p.start && line.end === line.start));
+    if (!pieces.length) continue;
+    const start = toOutputTime(cuts, duration, pieces[0].start);
+    const end = toOutputTime(cuts, duration, pieces[pieces.length - 1].end);
+    if (start === null || end === null) continue;
+    result.push({ line, start, end });
+  }
+  return result;
+}
+
+/** Index of the word being spoken at source time `srcT` (the previous word is held across gaps). */
+export function activeWordIndex(line: CaptionLine, srcT: number): number {
+  let idx = 0;
+  for (let i = 0; i < line.words.length; i++) {
+    if (line.words[i].start <= srcT) idx = i;
+    else break;
+  }
+  return idx;
+}
