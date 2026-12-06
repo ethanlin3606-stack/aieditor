@@ -43,7 +43,10 @@ export function momentum(topics, pastScans, window = 10) {
   return out;
 }
 
-export function buildExtractPrompt({ texts = [], imageCount = 0 }) {
+export function buildExtractPrompt({ texts = [], imageCount = 0, imageSources = [] }) {
+  const order = imageSources.length
+    ? "Image order: " + imageSources.map((src, i) => `image ${i + 1} = ${src}`).join(", ") + "."
+    : "";
   const pasted = texts
     .map((t, i) => (t && t.text?.trim() ? `--- Pasted text ${i + 1} (source: ${t.source}) ---\n${t.text.trim()}` : ""))
     .filter(Boolean)
@@ -52,7 +55,8 @@ export function buildExtractPrompt({ texts = [], imageCount = 0 }) {
 You are given ${imageCount} screenshot(s) and/or pasted text from:
 - TikTok Creator Search Insights (tabs like "Suggested", "Content gap", "Popular", "Trending"; shows search terms with popularity or "content gap" labels), source = "tiktok"
 - Google Trends ("Trending now" or "Explore"; shows search terms with search volume and % increase), source = "google"
-Decide the source of each item from what the screenshot shows (the caption above each image says which box it was uploaded to; trust what you see if they disagree).
+${order}
+Decide the source of each item from what the screenshot shows; the image order says which upload box it came from, but trust what you see if they disagree.
 
 Extract EVERY trend/search term visible. Do not invent terms. Ignore UI chrome, ads, usernames and navigation.
 If the images/text contain no trend data at all, return {"topics": []}.

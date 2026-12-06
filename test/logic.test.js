@@ -30,7 +30,9 @@ test("predict prompt notes missing source", () => {
   const p = buildPredictPrompt({ topics: [{ term: "a", source: "tiktok" }], momentum: {}, niche: "", region: "" });
   assert.match(p, /"google": none/);
   assert.match(p, /"a"/);
-  assert.equal(typeof buildExtractPrompt({ texts: ["hi"], imageCount: 2 }), "string");
+  const ep = buildExtractPrompt({ texts: [{ source: "google", text: "hello trend" }], imageCount: 2, imageSources: ["tiktok", "google"] });
+  assert.match(ep, /image 1 = tiktok, image 2 = google/);
+  assert.match(ep, /source: google\) ---\nhello trend/);
 });
 
 const pred = (n, extra = {}) => ({ name: "P" + n, signals: ["a", "b"], why: "w", confidence: "high", stage: "early", window: "2 weeks", ideas: [{ hook: "h", format: "f", keywords: ["k"] }], ...extra });
