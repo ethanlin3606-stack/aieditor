@@ -1,0 +1,75 @@
+// Module worker: runs Whisper over the original timeline in 30 s windows (1 s overlap).
+// Reads the file itself (pcm16k), so no PCM is transferred between workers.
+import { pipeline, type ProgressInfo } from "@huggingface/transformers";
+import type { Word } from "../core/captions";
+import { openInput, pcm16k } from "../media/analyze";
+import { mergeWindows, OVERLAP_SEC, WINDOW_SEC, windowOffsets } from "./merge";
+import type { AsrRequest, AsrResponse } from "./protocol";
+
+const post = (m: AsrResponse) => (self as unknown as Worker).postMessage(m);
+
+type Chunk = { text: string; timestamp: [number, number | null] };
+
+/** Aggregates per-file download progress into one 0..1 value. */
+function downloadReporter() {
+  const files = new Map<string, { loaded: number; total: number }>();
+  return (info: ProgressInfo) => {
+    if (info.status !== "progress" && info.status !== "done") return;
+    if (info.status === "progress") files.set(info.file, { loaded: info.loaded, total: info.total });
+    else {
+      const f = files.get(info.file);
+      if (f) files.set(info.file, { loaded: f.total, total: f.total });
+    }
+    let loaded = 0;
+    let total = 0;
+    for (const f of files.values()) (loaded += f.loaded), (total += f.total);
+    if (total > 0) post({ type: "progress", phase: "download", value: Math.min(1, loaded / total) });
+  };
+}
+
+async function run(req: AsrRequest): Promise<Word[]> {
+  const input = openInput(req.file);
+  let duration: number;
+  try {
+    duration = await input.computeDuration();
+  } finally {
+    input.dispose();
+  }
+  // webgpu: fp32 encoder + q4 decoder; wasm: q8 everywhere.
+  const dtype = req.device === "webgpu" ? { encoder_model: "fp32", decoder_model_merged: "q4" } : "q8";
+  const asr = await pipeline("automatic-speech-recognition", req.modelId, {
+    device: req.device,
+    dtype: dtype as never,
+    progress_callback: downloadReporter(),
+  });
+  post({ type: "progress", phase: "download", value: 1 });
+
+  const offsets = windowOffsets(duration);
+  const windows: { offset: number; words: Word[] }[] = [];
+  post({ type: "progress", phase: "transcribe", value: 0 });
+  for (let i = 0; i < offsets.length; i++) {
+    const offset = offsets[i];
+    const pcm = await pcm16k(req.file, offset, Math.min(offset + WINDOW_SEC, duration));
+    let words: Word[] = [];
+    if (pcm.length > 0) {
+      const out = await asr(pcm, { return_timestamps: "word" });
+      const chunks = ((Array.isArray(out) ? out[0] : out).chunks ?? []) as Chunk[];
+      words = chunks.map((c) => ({
+        text: c.text,
+        start: c.timestamp[0],
+        end: c.timestamp[1] ?? c.timestamp[0],
+      }));
+    }
+    windows.push({ offset, words });
+    post({ type: "progress", phase: "transcribe", value: (i + 1) / offsets.length });
+  }
+  return mergeWindows(windows, OVERLAP_SEC);
+}
+
+self.addEventListener("message", (e: MessageEvent<AsrRequest>) => {
+  if (e.data.type !== "run") return;
+  run(e.data).then(
+    (words) => post({ type: "done", words }),
+    (err) => post({ type: "error", name: err?.name ?? "Error", message: err?.message ?? String(err) }),
+  );
+});

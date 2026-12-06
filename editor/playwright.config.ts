@@ -10,6 +10,8 @@ export default defineConfig({
   globalSetup: "./e2e/global-setup.ts",
   timeout: 180_000,
   workers: 1,
+  // @slow tests download a real model; run them explicitly with --grep @slow.
+  grepInvert: process.argv.some((a) => a.includes("@slow")) ? undefined : /@slow/,
   reporter: "list",
   use: {
     baseURL: `http://localhost:${PORT}`,

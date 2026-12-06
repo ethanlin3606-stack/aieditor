@@ -141,3 +141,23 @@ test("export to a file handle, and a cancelled one leaves no file", async ({ pag
   expect(cancelled.error).toBe("AbortError");
   expect(cancelled.exists).toBe(false);
 });
+
+test("transcribe resolves the __FAKE_ASR__ words without a model", async ({ page }) => {
+  await open(page);
+  const fake = [
+    { text: "hello", start: 0.5, end: 0.9 },
+    { text: "world", start: 1, end: 1.4 },
+  ];
+  const r = await page.evaluate((f) => window.harness.transcribe("/e2e/fixtures/gaps.mp4", f), fake);
+  expect(r.words).toEqual(fake);
+  expect(r.phases).toEqual(["download:1.00", "transcribe:1.00"]);
+});
+
+// Real model: downloads from huggingface.co. Excluded by default; run with `npm run e2e -- --grep @slow`.
+test("transcribe runs the real Whisper model @slow", async ({ page }) => {
+  test.setTimeout(900_000);
+  await open(page);
+  const r = await page.evaluate(() => window.harness.transcribe("/e2e/fixtures/gaps.mp4"));
+  expect(Array.isArray(r.words)).toBe(true);
+  expect(r.phases.some((p) => p.startsWith("download:"))).toBe(true);
+});

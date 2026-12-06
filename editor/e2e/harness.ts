@@ -2,6 +2,7 @@
 import { decideMode } from "../src/core/capabilities";
 import type { Cut } from "../src/core/cuts";
 import { analyze, exportVideo, pcm16k, type ExportOpts } from "../src/media/client";
+import { transcribe } from "../src/asr/client";
 import { detectCaps } from "../src/media/caps";
 
 async function load(url: string): Promise<File> {
@@ -55,6 +56,16 @@ export const harness = {
     let progress = 0;
     const r = await analyze(await load(url), (p) => (progress = p));
     return { ...r, db: Array.from(r.db), progress };
+  },
+
+  /** Runs transcribe(); with `fake` set it uses the __FAKE_ASR__ hook, otherwise the real model. */
+  async transcribe(url: string, fake?: { text: string; start: number; end: number }[]) {
+    (globalThis as { __FAKE_ASR__?: unknown }).__FAKE_ASR__ = fake;
+    const file = await load(url);
+    const { caps, mode } = await harness.caps();
+    const phases: string[] = [];
+    const words = await transcribe(file, mode, caps, (p) => phases.push(`${p.phase}:${p.value.toFixed(2)}`));
+    return { words, phases };
   },
 
   async pcm(url: string, start: number, end: number) {
