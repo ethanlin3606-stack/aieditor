@@ -1,0 +1,98 @@
+// E2E for the real app page (index.html): queue, cut review, persistence across a reload.
+import { expect, test, type Page } from "@playwright/test";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const FIXTURES = join(fileURLToPath(new URL(".", import.meta.url)), "fixtures");
+const GAPS = join(FIXTURES, "gaps.mp4");
+const LONG = join(FIXTURES, "long40.mp4");
+
+test.beforeEach(async ({ page }) => {
+  page.on("console", (m) => console.log(`[browser] ${m.text()}`));
+  page.on("pageerror", (e) => console.log(`[pageerror] ${e.message}`));
+});
+
+async function open(page: Page) {
+  await page.goto("/");
+  await expect(page.locator("#app[data-ready]")).toBeAttached({ timeout: 30_000 });
+}
+
+const queueItem = (page: Page, name: string) => page.locator(".queue-item", { hasText: name });
+const cutRows = (page: Page) => page.locator(".cut-row");
+
+test("add gaps.mp4 → 2 cuts; approve/decline; reload + re-add restores them", async ({ page }) => {
+  await open(page);
+  await page.locator("#add-input").setInputFiles(GAPS);
+  await expect(cutRows(page)).toHaveCount(2, { timeout: 60_000 });
+
+  // Padding 0 makes the proposals exactly the silent gaps (2.0–3.0, 6.0–7.5).
+  await page.getByLabel("Padding").fill("0");
+  await expect(cutRows(page).nth(0)).toContainText(/\((0\.9[5-9]|1\.0[0-5]) s\)/); // the 1.0 s gap at 2.0–3.0
+
+  await cutRows(page).nth(0).getByRole("button", { name: "Approve" }).click();
+  await cutRows(page).nth(1).getByRole("button", { name: "Decline" }).click();
+  await expect(cutRows(page).nth(0)).toHaveAttribute("data-state", "approved");
+  await expect(cutRows(page).nth(1)).toHaveAttribute("data-state", "declined");
+  await expect(page.locator(".summary")).toContainText("9.0 s");
+
+  await page.waitForTimeout(1000); // autosave debounce is 500 ms
+  await page.reload();
+  await expect(page.locator("#app[data-ready]")).toBeAttached({ timeout: 30_000 });
+  await expect(queueItem(page, "gaps.mp4")).toContainText("Re-add the file");
+
+  await page.getByLabel("Re-add gaps.mp4").setInputFiles(GAPS);
+  await expect(cutRows(page)).toHaveCount(2);
+  await expect(cutRows(page).nth(0)).toHaveAttribute("data-state", "approved");
+  await expect(cutRows(page).nth(1)).toHaveAttribute("data-state", "declined");
+  await expect(page.locator(".summary")).toContainText("9.0 s");
+  await expect(page.getByLabel("Padding")).toHaveValue("0");
+});
+
+test("two files: the second analyzes while the first is in review", async ({ page }) => {
+  await open(page);
+  // Record every queue state so a fast analysis can't slip past the check.
+  await page.evaluate(() => {
+    const w = window as unknown as { __steps: string[][] };
+    w.__steps = [];
+    const snap = () =>
+      w.__steps.push([...document.querySelectorAll<HTMLElement>(".queue-item")].map((el) => el.dataset.step ?? ""));
+    new MutationObserver(snap).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+  });
+  await page.locator("#add-input").setInputFiles([GAPS, LONG]);
+  await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "review-cuts", { timeout: 60_000 });
+  await expect(queueItem(page, "long40.mp4")).toHaveAttribute("data-step", "review-cuts", { timeout: 120_000 });
+  const steps = await page.evaluate(() => (window as unknown as { __steps: string[][] }).__steps);
+  expect(steps.some(([a, b]) => a === "review-cuts" && b === "analyzing")).toBe(true);
+  // The first job's review screen stays usable throughout.
+  await queueItem(page, "gaps.mp4").click();
+  await expect(cutRows(page)).toHaveCount(2);
+});
+
+test("submitting cuts transcribes and reaches captions", async ({ page }) => {
+  await page.addInitScript(() => {
+    (globalThis as { __FAKE_ASR__?: unknown }).__FAKE_ASR__ = [
+      { text: "hello", start: 0.2, end: 0.6 },
+      { text: "world", start: 0.7, end: 1.1 },
+    ];
+  });
+  await open(page);
+  await page.locator("#add-input").setInputFiles(GAPS);
+  await expect(cutRows(page)).toHaveCount(2, { timeout: 60_000 });
+  await page.getByRole("button", { name: "Approve all" }).click();
+  await page.getByRole("button", { name: /Next: captions/ }).click();
+  await expect(page.locator(".editor")).toContainText("Captions ready", { timeout: 30_000 });
+  await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "review-captions");
+});
+
+test("light mode: the output cap is shown on add and heavy work is held", async ({ page }) => {
+  await page.addInitScript(() => {
+    // No File System Access → light mode (15-minute output cap).
+    delete (Window.prototype as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+    delete (window as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+  });
+  await open(page);
+  await page.locator("#add-input").setInputFiles(LONG);
+  await expect(page.locator(".editor")).toContainText("at most 15 minutes");
+  await page.waitForTimeout(1500);
+  await expect(queueItem(page, "long40.mp4")).toHaveAttribute("data-step", "queued");
+});
