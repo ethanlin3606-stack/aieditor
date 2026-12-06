@@ -14,12 +14,18 @@ export type Mode = {
   /** For kind "unsupported" these are placeholders (webm/vp9/opus) and must not be used. */
   videoCodec: "avc" | "vp9";
   audioCodec: "aac" | "opus";
-  model: "whisper-base" | "whisper-tiny";
+  /**
+   * Hugging Face model id. The `_timestamped` exports include the cross-attention outputs that
+   * transformers.js needs for word timestamps (the plain whisper-* exports cannot produce them).
+   */
+  model: typeof WHISPER_BASE | typeof WHISPER_TINY;
   maxOutputSec: number | null;
   reason?: string;
 };
 
 const LIGHT_MAX_OUTPUT_SEC = 900;
+export const WHISPER_BASE = "onnx-community/whisper-base_timestamped";
+export const WHISPER_TINY = "onnx-community/whisper-tiny_timestamped";
 
 /** Picks the processing mode from detected browser capabilities. Pure. */
 export function decideMode(caps: Caps): Mode {
@@ -28,7 +34,7 @@ export function decideMode(caps: Caps): Mode {
     container: "webm",
     videoCodec: "vp9",
     audioCodec: "opus",
-    model: "whisper-tiny",
+    model: WHISPER_TINY,
     maxOutputSec: null,
     reason,
   });
@@ -52,9 +58,9 @@ export function decideMode(caps: Caps): Mode {
     );
   }
   if (!caps.fsAccess) {
-    return { kind: "light", container, videoCodec, audioCodec, model: "whisper-tiny", maxOutputSec: LIGHT_MAX_OUTPUT_SEC };
+    return { kind: "light", container, videoCodec, audioCodec, model: WHISPER_TINY, maxOutputSec: LIGHT_MAX_OUTPUT_SEC };
   }
-  return { kind: "full", container, videoCodec, audioCodec, model: "whisper-base", maxOutputSec: null };
+  return { kind: "full", container, videoCodec, audioCodec, model: WHISPER_BASE, maxOutputSec: null };
 }
 
 /** A message when the estimated output exceeds the light-mode cap; otherwise null. */

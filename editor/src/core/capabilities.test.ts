@@ -5,13 +5,13 @@ const base: Caps = { webcodecsDecode: true, avc: true, vp9: true, aac: true, opu
 
 describe("decideMode", () => {
   it("full with avc+aac+fsAccess", () => {
-    expect(decideMode(base)).toMatchObject({ kind: "full", container: "mp4", model: "whisper-base", maxOutputSec: null });
+    expect(decideMode(base)).toMatchObject({ kind: "full", container: "mp4", model: "onnx-community/whisper-base_timestamped", maxOutputSec: null });
   });
   it("light without fsAccess", () => {
     expect(decideMode({ ...base, fsAccess: false })).toMatchObject({
       kind: "light",
       container: "mp4",
-      model: "whisper-tiny",
+      model: "onnx-community/whisper-tiny_timestamped",
       maxOutputSec: 900,
     });
   });

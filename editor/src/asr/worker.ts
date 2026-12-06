@@ -1,10 +1,17 @@
 // Module worker: runs Whisper over the original timeline in 30 s windows (1 s overlap).
 // Reads the file itself (pcm16k), so no PCM is transferred between workers.
-import { pipeline, type ProgressInfo } from "@huggingface/transformers";
+import { env, pipeline, type ProgressInfo } from "@huggingface/transformers";
+// The onnxruntime wasm binary as bundled by Vite. Without this, transformers.js points onnxruntime at
+// cdn.jsdelivr.net; the network is only for the site and the model. Only `wasm` is set: the bundled
+// onnxruntime build embeds the matching (asyncify) JS factory, and transformers.js then skips its CDN cache path.
+import ortWasmUrl from "onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url";
 import type { Word } from "../core/captions";
 import { openInput, pcm16k } from "../media/analyze";
 import { isSilentWindow, mergeWindows, OVERLAP_SEC, WINDOW_SEC, windowOffsets } from "./merge";
 import type { AsrRequest, AsrResponse } from "./protocol";
+
+const ortWasm = (env.backends.onnx as { wasm?: { wasmPaths?: unknown } }).wasm;
+if (ortWasm) ortWasm.wasmPaths = { wasm: new URL(ortWasmUrl, self.location.href).href };
 
 const post = (m: AsrResponse) => (self as unknown as Worker).postMessage(m);
 

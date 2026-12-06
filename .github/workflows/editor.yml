@@ -38,13 +38,36 @@ jobs:
       - run: npm test
       - run: npm run build
       # NOTE: Playwright's Chromium has no AAC encoder, so e2e exports WebM here. The MP4/AAC export
-      # path is therefore NOT exercised in CI (only by hand in a real Chrome/Edge/Safari). @slow is excluded.
+      # path is therefore NOT exercised in CI (only by hand in a real Chrome/Edge/Safari). @slow and @realmodel are excluded.
       - run: npx playwright test --trace off
       - name: Upload Pages artifact
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v4
         with:
           path: editor/dist
+
+  # Runs the real Whisper model (downloaded from huggingface.co) on a generated spoken clip: proves word
+  # timestamps work with the model ids in use and that onnxruntime's wasm comes from the site, not a CDN.
+  real-model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: editor
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: editor/package-lock.json
+      - name: Install ffmpeg and espeak-ng (spoken test clip)
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg espeak-ng
+      - run: npm ci
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Real-model e2e (@realmodel)
+        run: npm run e2e:realmodel
 
   deploy:
     needs: test

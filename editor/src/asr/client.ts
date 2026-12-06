@@ -5,11 +5,6 @@ import type { AsrRequest, AsrResponse } from "./protocol";
 
 export type AsrProgress = { phase: "download" | "transcribe"; value: number };
 
-const MODEL_IDS: Record<Mode["model"], string> = {
-  "whisper-base": "onnx-community/whisper-base",
-  "whisper-tiny": "onnx-community/whisper-tiny",
-};
-
 export function transcribe(
   file: File | Blob,
   mode: Mode,
@@ -49,7 +44,7 @@ export function transcribe(
     worker.postMessage({
       type: "run",
       file,
-      modelId: MODEL_IDS[mode.model],
+      modelId: mode.model,
       device: caps.webgpu ? "webgpu" : "wasm",
     } satisfies AsrRequest);
   });

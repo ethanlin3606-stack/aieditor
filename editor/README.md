@@ -31,10 +31,16 @@ npm run e2e       # full browser tests (needs Playwright's Chromium: npx playwri
 The slow check feeds a generated 60-minute video through the analysis and confirms memory stays under 300 MB:
 
 ```
-npx playwright test --trace off --grep @slow e2e/long.spec.ts
+npm run e2e:slow
 ```
 
-(Without the file name, `--grep @slow` also runs a test that downloads the real speech model.)
+The real-model check downloads the speech model (`onnx-community/whisper-base_timestamped`, and
+`onnx-community/whisper-tiny_timestamped` for light mode) from huggingface.co and transcribes a generated
+spoken clip. It needs espeak-ng (`apt-get install espeak-ng`) and network access; CI runs it on every pull request and on pushes to main:
+
+```
+npm run e2e:realmodel
+```
 
 ## Put it online (GitHub Pages)
 

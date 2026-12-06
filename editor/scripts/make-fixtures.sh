@@ -28,11 +28,25 @@ if [ ! -f long40.mp4 ]; then
       -c:a aac -b:a 16k -shortest long40.mp4
 fi
 
+want() { for a in "${EXTRAS[@]}"; do [ "$a" = "$1" ] && return 0; done; return 1; }
+EXTRAS=("$@")
+
 # long60.mp4: 60 min, same recipe. Only generated on request (`make-fixtures.sh long60`; the @slow e2e does so).
-if [ "${1:-}" = "long60" ] && [ ! -f long60.mp4 ]; then
+if want long60 && [ ! -f long60.mp4 ]; then
   $FF -f lavfi -i "testsrc2=size=160x90:rate=1:duration=3600" \
       -f lavfi -i "sine=frequency=220:sample_rate=16000:duration=3600" \
       -af "volume=0.05" -ac 1 \
       -c:v libx264 -pix_fmt yuv420p -preset veryfast -crf 40 -g 60 \
       -c:a aac -b:a 16k -shortest long60.mp4
+fi
+
+# speech.mp4: a short spoken English clip (espeak-ng) with a small video track, for the real-model
+# test. Only generated on request (`make-fixtures.sh speech`; the @realmodel e2e does so). Needs espeak-ng.
+if want speech && [ ! -f speech.mp4 ]; then
+  command -v espeak-ng >/dev/null || { echo "speech.mp4 needs espeak-ng (apt-get install espeak-ng)" >&2; exit 1; }
+  espeak-ng -s 140 -w speech.wav "hello world, this is a caption test"
+  $FF -f lavfi -i "testsrc2=size=320x240:rate=30:duration=5" -i speech.wav \
+      -af "adelay=500:all=1,apad=whole_dur=5" -ar 48000 \
+      -c:v libx264 -pix_fmt yuv420p -preset veryfast -c:a aac -b:a 96k -t 5 speech.mp4
+  rm -f speech.wav
 fi

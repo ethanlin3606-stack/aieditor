@@ -2,6 +2,12 @@ import { defineConfig } from "@playwright/test";
 import { existsSync } from "node:fs";
 
 const PORT = 5179;
+
+function excludedTags(): RegExp | undefined {
+  const asked = (tag: string) => process.argv.some((a) => a.includes(tag));
+  const tags = ["@slow", "@realmodel"].filter((t) => !asked(t));
+  return tags.length ? new RegExp(tags.join("|")) : undefined;
+}
 // This environment ships a Chromium build that @playwright/test does not find on its own.
 const PREINSTALLED = "/opt/pw-browsers/chromium";
 
@@ -10,9 +16,12 @@ export default defineConfig({
   globalSetup: "./e2e/global-setup.ts",
   timeout: 180_000,
   workers: 1,
-  // @slow tests (the 60-minute memory check in long.spec.ts, and a real-model download in media.spec.ts) are left out of the default run; use `--grep @slow`.
-  grepInvert: process.argv.some((a) => a.includes("@slow")) ? undefined : /@slow/,
-  reporter: "list",
+  // Tagged tests are left out of the default run:
+  //   @slow      the 60-minute memory check in long.spec.ts (`npm run e2e:slow`)
+  //   @realmodel downloads the real Whisper model from huggingface.co (`npm run e2e:realmodel`; CI's real-model job)
+  grepInvert: excludedTags(),
+  // In CI, failures (and the real-model test's ::notice lines) also become GitHub annotations.
+  reporter: process.env.CI ? [["list"], ["github"]] : "list",
   use: {
     baseURL: `http://localhost:${PORT}`,
     trace: "off",

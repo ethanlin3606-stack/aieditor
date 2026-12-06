@@ -153,11 +153,42 @@ test("transcribe resolves the __FAKE_ASR__ words without a model", async ({ page
   expect(r.phases).toEqual(["download:1.00", "transcribe:1.00"]);
 });
 
-// Real model: downloads from huggingface.co. Excluded by default; run with `npm run e2e -- --grep @slow`.
-test("transcribe runs the real Whisper model @slow", async ({ page }) => {
-  test.setTimeout(900_000);
-  await open(page);
-  const r = await page.evaluate(() => window.harness.transcribe("/e2e/fixtures/gaps.mp4"));
-  expect(Array.isArray(r.words)).toBe(true);
-  expect(r.phases.some((p) => p.startsWith("download:"))).toBe(true);
-});
+// Real model: downloads Whisper from huggingface.co and transcribes a generated spoken clip (espeak-ng).
+// Excluded by default; run with `npm run e2e:realmodel` (CI's real-model job does).
+for (const light of [false, true]) {
+  test(`@realmodel real Whisper (${light ? "light: tiny on wasm" : "full: base, WebGPU if available"}) gives word timestamps; no jsdelivr`, async ({ page, context }) => {
+    test.setTimeout(900_000);
+    const requests: string[] = [];
+    const problems: string[] = [];
+    const infos: string[] = [];
+    // Context-level, so requests made by the page's workers (the ASR worker) are recorded too.
+    context.on("request", (r) => requests.push(r.url()));
+    context.on("requestfailed", (r) => problems.push(`failed ${r.url()} (${r.failure()?.errorText})`));
+    context.on("response", (r) => {
+      if (r.status() >= 400) problems.push(`HTTP ${r.status()} ${r.url()}`);
+    });
+    page.on("console", (m) => {
+      if (m.text().startsWith("[asr]")) infos.push(m.text());
+    });
+    await open(page);
+    const r = await page.evaluate((l) => window.harness.transcribe("/e2e/fixtures/speech.mp4", undefined, l), light);
+    const hosts = [...new Set(requests.map((u) => new URL(u).host))];
+    const diag =
+      `model=${r.model} webgpu=${r.webgpu} error=${r.error} words=${JSON.stringify(r.words).slice(0, 400)} ` +
+      `phases=${r.phases.slice(-3).join(",")} hosts=${hosts.join(",")} problems=${problems.slice(0, 6).join(" | ")} asr=${infos.join(" | ")}`;
+    // Shown as a GitHub annotation in CI (stdout workflow command), so the result is visible without logs.
+    console.log(`::notice title=realmodel ${light ? "light" : "full"}::${diag.replace(/[\r\n]+/g, " ")}`);
+    expect(r.error, diag).toBeNull();
+    expect(r.words.length, diag).toBeGreaterThan(0);
+    expect(
+      r.words.some((w) => Number.isFinite(w.start) && Number.isFinite(w.end) && w.start < w.end),
+      `no word with finite start < end: ${diag}`,
+    ).toBe(true);
+    expect(hosts.filter((h) => h === "cdn.jsdelivr.net"), diag).toEqual([]);
+    // The onnxruntime wasm came from the site itself (and worker requests were observed at all).
+    expect(
+      requests.some((u) => new URL(u).host === new URL(page.url()).host && u.includes("ort-wasm-simd-threaded")),
+      `bundled onnxruntime wasm not requested: ${diag}`,
+    ).toBe(true);
+  });
+}
