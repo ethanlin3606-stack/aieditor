@@ -8,7 +8,7 @@ import ortWasmUrl from "onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url
 import type { Word } from "../core/captions";
 import { openInput, pcm16k } from "../media/analyze";
 import { isSilentWindow, mergeWindows, OVERLAP_SEC, WINDOW_SEC, windowOffsets } from "./merge";
-import type { AsrRequest, AsrResponse } from "./protocol";
+import { WEBGPU_LOAD_ERROR, type AsrRequest, type AsrResponse } from "./protocol";
 
 const ortWasm = (env.backends.onnx as { wasm?: { wasmPaths?: unknown } }).wasm;
 if (ortWasm) ortWasm.wasmPaths = { wasm: new URL(ortWasmUrl, self.location.href).href };
@@ -50,11 +50,19 @@ async function run(req: AsrRequest): Promise<Word[]> {
       progress_callback: downloadReporter(),
     });
   let asr;
-  try {
-    asr = await load(req.device);
-  } catch (err) {
-    if (req.device !== "webgpu") throw err;
-    post({ type: "info", message: `WebGPU failed (${(err as Error)?.message ?? err}); falling back to wasm.` });
+  if (req.device === "webgpu") {
+    // A failed load poisons transformers.js' session chain for this worker, so no in-worker fallback:
+    // report it and let the client retry on wasm in a fresh worker. Check for an adapter first, so a
+    // browser that exposes navigator.gpu without a usable GPU doesn't download the WebGPU weights.
+    const gpu = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } }).gpu;
+    const fail = (message: string) => Object.assign(new Error(message), { name: WEBGPU_LOAD_ERROR });
+    if (!(await gpu?.requestAdapter().catch(() => null))) throw fail("no WebGPU adapter");
+    try {
+      asr = await load("webgpu");
+    } catch (err) {
+      throw fail((err as Error)?.message ?? String(err));
+    }
+  } else {
     asr = await load("wasm");
   }
   post({ type: "progress", phase: "download", value: 1 });

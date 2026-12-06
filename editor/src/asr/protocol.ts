@@ -12,3 +12,6 @@ export type AsrResponse =
   | { type: "info"; message: string }
   | { type: "done"; words: Word[] }
   | { type: "error"; name: string; message: string };
+
+/** Error name for "the model could not be loaded on WebGPU": the client retries on wasm in a fresh worker. */
+export const WEBGPU_LOAD_ERROR = "WebGpuLoadError";
