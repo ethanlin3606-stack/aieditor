@@ -12,7 +12,7 @@ declare global {
   }
 }
 
-const FFPROBE = "/usr/bin/ffprobe";
+const FFPROBE = "ffprobe"; // resolved from PATH
 const CODEC_NAMES: Record<string, string> = { avc: "h264", vp9: "vp9", aac: "aac", opus: "opus" };
 
 async function open(page: Page) {
@@ -109,6 +109,21 @@ test("export with both cuts approved is 7.5 s in the mode's codecs", async ({ pa
   expect(audio?.codec_name).toBe(CODEC_NAMES[mode.audioCodec]);
   const frame = 1 / 30;
   expect(Math.abs(Number(info.format.duration) - 7.5)).toBeLessThanOrEqual(frame);
+});
+
+test("export of a video without audio has a video stream only, with the kept duration", async ({ page }) => {
+  await open(page);
+  const { mode } = await page.evaluate(() => window.harness.caps());
+  const r = await page.evaluate(() =>
+    window.harness.exportBuffer("/e2e/fixtures/noaudio.mp4", false, [
+      { id: "a", start: 1.0, end: 1.5, state: "approved", edited: false },
+    ]),
+  );
+  expect(r.error).toBeUndefined();
+  const info = probe(Buffer.from(r.base64, "base64"), mode.container);
+  expect(info.streams.filter((s) => s.codec_type === "video").map((s) => s.codec_name)).toEqual([CODEC_NAMES[mode.videoCodec]]);
+  expect(info.streams.filter((s) => s.codec_type === "audio")).toEqual([]);
+  expect(Math.abs(Number(info.format.duration) - 2.5)).toBeLessThanOrEqual(1 / 30);
 });
 
 test("a cancelled export rejects with AbortError (buffer target)", async ({ page }) => {

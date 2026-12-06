@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { rmsWindows } from "../core/silence";
-import { downmix, fadeEdges, LinearResampler, loudnessSummary, StreamWindower } from "./stream";
+import { downmix, LinearResampler, loudnessSummary, RangeAudio, StreamWindower } from "./stream";
 
 describe("downmix", () => {
   it("averages planes", () => {
@@ -81,15 +81,43 @@ describe("loudnessSummary", () => {
   });
 });
 
-describe("fadeEdges", () => {
-  it("ramps the first and last n frames linearly", () => {
-    const p = new Float32Array(10).fill(1);
-    fadeEdges([p], 4, true, true);
-    expect(Array.from(p).map((v) => +v.toFixed(3))).toEqual([0, 0.25, 0.5, 0.75, 1, 1, 0.75, 0.5, 0.25, 0]);
+describe("RangeAudio", () => {
+  const ones = (n: number, ch = 1) => Array.from({ length: ch }, () => new Float32Array(n).fill(1));
+  const run = (ra: RangeAudio, pieces: Float32Array[][], ch = 1) => {
+    const out: Float32Array[][] = [];
+    for (const p of pieces) out.push(...ra.push(p));
+    out.push(ra.finish(ch));
+    return Array.from({ length: ch }, (_, c) => out.flatMap((o) => Array.from(o[c] ?? [])));
+  };
+
+  it("applies the full fade at both ends even when the edge pieces are tiny (5, 1024, 7 frames)", () => {
+    const fade = 480; // 10 ms at 48 kHz
+    const ra = new RangeAudio(1036, fade, true, true);
+    const [out] = run(ra, [ones(5), ones(1024), ones(7)]);
+    expect(out.length).toBe(1036);
+    for (let g = 0; g < fade; g++) expect(out[g]).toBeCloseTo(g / fade, 6);
+    for (let i = 0; i < fade; i++) expect(out[1035 - i]).toBeCloseTo(i / fade, 6);
+    for (let g = fade; g < 1036 - fade; g++) expect(out[g]).toBe(1);
   });
-  it("only fades the requested edges and clamps to half the length", () => {
-    const p = new Float32Array(4).fill(1);
-    fadeEdges([p], 10, false, true);
-    expect(Array.from(p)).toEqual([1, 1, 0.5, 0]);
+
+  it("never releases the last fade-length frames before finish", () => {
+    const ra = new RangeAudio(2000, 480, false, true);
+    const released = [ones(300), ones(300), ones(7)].flatMap((p) => ra.push(p)).reduce((n, o) => n + o[0].length, 0);
+    expect(released).toBe(607 - 480);
+  });
+
+  it("leaves unfaded edges alone and handles every channel", () => {
+    const out = run(new RangeAudio(10, 4, false, false), [ones(3, 2), ones(7, 2)], 2);
+    expect(out[0]).toEqual(new Array(10).fill(1));
+    expect(out[1]).toEqual(new Array(10).fill(1));
+  });
+
+  it("trims extra frames and pads missing ones with silence, fading the real audio end", () => {
+    const [long] = run(new RangeAudio(6, 2, false, true), [ones(4), ones(4)]);
+    expect(long).toEqual([1, 1, 1, 1, 0.5, 0]);
+    const [short] = run(new RangeAudio(6, 2, false, true), [ones(3)]);
+    expect(short).toEqual([1, 0.5, 0, 0, 0, 0]);
+    const [none] = run(new RangeAudio(3, 2, true, true), []);
+    expect(none).toEqual([0, 0, 0]);
   });
 });

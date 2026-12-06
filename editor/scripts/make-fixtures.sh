@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Generates the e2e media fixtures (not committed). Idempotent: skips files that exist.
 set -euo pipefail
+mkdir -p "$(dirname "$0")/../e2e/fixtures"
 cd "$(dirname "$0")/../e2e/fixtures"
 FF="ffmpeg -hide_banner -loglevel error -y"
 

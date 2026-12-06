@@ -22,11 +22,11 @@ const CUTS: Cut[] = [
   { id: "b", start: 6.0, end: 7.5, state: "approved", edited: false },
 ];
 
-async function exportOpts(file: File): Promise<ExportOpts> {
+async function exportOpts(file: File, cuts: Cut[] = CUTS): Promise<ExportOpts> {
   const mode = decideMode(await detectCaps());
   const a = await analyze(file);
   return {
-    cuts: CUTS,
+    cuts,
     duration: a.duration,
     lines: [],
     style: { preset: "bold-pop", size: 6, y: 0.8, color: "#ffffff", accent: "#ffd400" },
@@ -64,9 +64,9 @@ export const harness = {
     return { length: pcm.length, rms: Math.sqrt(sum / Math.max(1, pcm.length)) };
   },
 
-  async exportBuffer(url: string, cancel = false) {
+  async exportBuffer(url: string, cancel = false, cuts?: Cut[]) {
     const file = await load(url);
-    const opts = await exportOpts(file);
+    const opts = await exportOpts(file, cuts);
     const c = cancelling(cancel);
     try {
       const blob = await exportVideo(file, opts, { kind: "buffer" }, c.onProgress, c.ctrl.signal);

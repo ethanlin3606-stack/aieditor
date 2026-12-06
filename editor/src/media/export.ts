@@ -19,7 +19,7 @@ import type { CaptionStyle } from "../core/queue";
 import type { Range } from "../core/types";
 import { drawCaption } from "../ui/drawCaption";
 import { openInput, readPlanes, throttle, type Progress } from "./analyze";
-import { fadeEdges } from "./stream";
+import { RangeAudio } from "./stream";
 
 export type ExportOpts = { cuts: Cut[]; duration: number; lines: CaptionLine[]; style: CaptionStyle; mode: Mode };
 export type ExportTarget = { kind: "file"; handle: FileSystemFileHandle } | { kind: "buffer" };
@@ -28,6 +28,8 @@ const FADE_SEC = 0.01;
 /** How far (output seconds) audio may run ahead of video, so the muxer never buffers much. */
 const AUDIO_LEAD_SEC = 2;
 const EPS = 1e-6;
+
+export const NOTHING_TO_EXPORT = "Nothing left to export — every part is cut.";
 
 export const abortError = () => new DOMException("The export was cancelled.", "AbortError");
 
@@ -81,6 +83,9 @@ export async function exportVideo(
   const { mode } = opts;
   if (mode.kind === "unsupported") throw new Error(mode.reason ?? "This browser cannot export video.");
   if (signal?.aborted) throw abortError();
+  const kept = keptRanges(opts.cuts, opts.duration);
+  const total = kept.reduce((s, r) => s + r.end - r.start, 0);
+  if (total <= EPS) throw new Error(NOTHING_TO_EXPORT);
 
   const stop = new AbortController(); // stops both loops on cancel or on the first failure
   const onAbort = () => stop.abort();
@@ -96,8 +101,6 @@ export async function exportVideo(
     let audioTrack = await input.getPrimaryAudioTrack();
     if (audioTrack && !(await audioTrack.canDecode())) audioTrack = null;
 
-    const kept = keptRanges(opts.cuts, opts.duration);
-    const total = kept.reduce((s, r) => s + r.end - r.start, 0);
     const w = Math.max(2, videoTrack.displayWidth & ~1);
     const h = Math.max(2, videoTrack.displayHeight & ~1);
     const canvas = new OffscreenCanvas(w, h);
@@ -210,11 +213,12 @@ async function exportAudio(
   let channels = trackChannels;
   let rateKnown = false;
   let written = 0; // output frames written so far
-  let offset = 0; // output seconds at the start of the current range
+  let offset = 0; // output seconds at the end of the current range
 
   const emit = async (planes: Float32Array[]) => {
     const n = planes[0]?.length ?? 0;
     if (n === 0) return;
+    await pacer.until(written / rate - AUDIO_LEAD_SEC);
     const data = new Float32Array(n * planes.length);
     planes.forEach((p, c) => data.set(p, c * n));
     const sample = new AudioSample({ data, format: "f32-planar", numberOfChannels: planes.length, sampleRate: rate, timestamp: written / rate });
@@ -225,21 +229,15 @@ async function exportAudio(
     }
     written += n;
   };
-  const zeros = (n: number) => Array.from({ length: Math.max(1, channels) }, () => new Float32Array(Math.max(0, n)));
-  const concat = (a: Float32Array[], b: Float32Array[]) =>
-    a.map((p, c) => {
-      const out = new Float32Array(p.length + b[c].length);
-      out.set(p);
-      out.set(b[c], p.length);
-      return out;
-    });
 
   for (let ri = 0; ri < kept.length; ri++) {
     const r = kept[ri];
-    const fadeIn = ri > 0;
-    const fadeOut = ri < kept.length - 1;
-    let held: Float32Array[] | null = null; // the latest piece, held back so the range's end can be faded
-    let first = true;
+    offset += r.end - r.start;
+    const startFrames = written;
+    // Created on the first sample, once the decoded sample rate is known.
+    let range: RangeAudio | null = null;
+    const makeRange = () =>
+      new RangeAudio(Math.round(offset * rate) - startFrames, Math.round(FADE_SEC * rate), ri > 0, ri < kept.length - 1);
     let expected = r.start;
     for await (const sample of sink.samples(r.start, r.end)) {
       try {
@@ -250,36 +248,19 @@ async function exportAudio(
           channels = sample.numberOfChannels;
           rateKnown = true;
         }
+        range ??= makeRange();
         let planes = readPlanes(sample);
         const lead = Math.round((expected - sample.timestamp) * rate);
         if (lead > 1) planes = planes.map((p) => p.subarray(Math.min(lead, p.length)));
-        else if (lead < -1) planes = concat(zeros(-lead), planes);
-        // `planes` now starts at `expected` (front trimmed or padded).
-        const keep = Math.round((r.end - expected) * rate);
-        if (keep < planes[0].length) planes = planes.map((p) => p.subarray(0, Math.max(0, keep)));
+        else if (lead < -1) for (const piece of range.push(planes.map(() => new Float32Array(-lead)))) await emit(piece);
         expected = Math.max(expected, sample.timestamp + sample.duration);
-        if (!planes[0].length) continue;
-        planes = planes.map((p) => Float32Array.from(p));
-        if (first && fadeIn) fadeEdges(planes, Math.round(FADE_SEC * rate), true, false);
-        first = false;
-        if (held) {
-          await pacer.until(written / rate - AUDIO_LEAD_SEC);
-          await emit(held);
-        }
-        held = planes;
+        for (const piece of range.push(planes)) await emit(piece);
       } finally {
         sample.close();
       }
     }
     signal.throwIfAborted();
-    // Make the range exactly its length in frames, then fade its end.
-    offset += r.end - r.start;
-    const need = Math.round(offset * rate) - written;
-    let last: Float32Array[] = held ?? zeros(0);
-    if (last[0].length > need) last = last.map((p) => p.subarray(0, Math.max(0, need)));
-    if (fadeOut) fadeEdges(last, Math.round(FADE_SEC * rate), false, true);
-    if (last[0].length < need) last = concat(last, zeros(need - last[0].length));
-    await pacer.until(written / rate - AUDIO_LEAD_SEC);
-    await emit(last);
+    range ??= makeRange();
+    await emit(range.finish(channels));
   }
 }

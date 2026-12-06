@@ -133,15 +133,59 @@ export function loudnessSummary(db: Float32Array, maxBuckets: number): number[] 
   return out;
 }
 
-/** In place: linear fade-in over the first `n` frames and/or fade-out over the last `n` (clamped to half). */
-export function fadeEdges(planes: Float32Array[], n: number, fadeIn: boolean, fadeOut: boolean): void {
-  for (const p of planes) {
-    const len = p.length;
-    const k = Math.min(n, Math.floor(len / 2));
-    if (k <= 0) continue;
-    for (let i = 0; i < k; i++) {
-      if (fadeIn) p[i] *= i / k;
-      if (fadeOut) p[len - 1 - i] *= i / k;
+/**
+ * Assembles one kept range's audio from decoded pieces of any size: exactly `totalFrames` frames out
+ * (extra dropped, missing padded with silence), with a linear fade of `fadeFrames` at the start
+ * (running across pieces) and/or at the end (the last `fadeFrames` are held back until `finish`).
+ */
+export class RangeAudio {
+  private pushed = 0; // frames accepted so far (≤ totalFrames)
+  private tail: Float32Array[] | null = null; // frames not yet released
+
+  constructor(
+    private readonly totalFrames: number,
+    private readonly fadeFrames: number,
+    private readonly fadeIn: boolean,
+    private readonly fadeOut: boolean,
+  ) {}
+
+  /** Adds a piece (one plane per channel); returns the pieces safe to emit now. */
+  push(planes: Float32Array[]): Float32Array[][] {
+    const n = Math.min(planes[0]?.length ?? 0, this.totalFrames - this.pushed);
+    if (n <= 0) return [];
+    const piece = planes.map((p) => Float32Array.from(p.subarray(0, n)));
+    if (this.fadeIn && this.pushed < this.fadeFrames) {
+      const upto = Math.min(n, this.fadeFrames - this.pushed);
+      for (const p of piece) for (let i = 0; i < upto; i++) p[i] *= (this.pushed + i) / this.fadeFrames;
     }
+    this.pushed += n;
+    const all = this.tail ? concatPlanes(this.tail, piece) : piece;
+    const hold = this.fadeOut ? Math.min(this.fadeFrames, all[0].length) : 0;
+    const release = all[0].length - hold;
+    this.tail = hold > 0 ? all.map((p) => p.subarray(release)) : null;
+    return release > 0 ? [all.map((p) => p.subarray(0, release))] : [];
   }
+
+  /** The rest of the range: the faded tail plus silence up to `totalFrames`. */
+  finish(channels: number): Float32Array[] {
+    const tail = this.tail ?? Array.from({ length: Math.max(1, channels) }, () => new Float32Array(0));
+    this.tail = null;
+    if (this.fadeOut) {
+      for (const p of tail) {
+        const k = Math.min(this.fadeFrames, p.length);
+        for (let i = 0; i < k; i++) p[p.length - 1 - i] *= i / this.fadeFrames;
+      }
+    }
+    const pad = this.totalFrames - this.pushed;
+    return pad > 0 ? concatPlanes(tail, tail.map(() => new Float32Array(pad))) : tail;
+  }
+}
+
+function concatPlanes(a: Float32Array[], b: Float32Array[]): Float32Array[] {
+  return a.map((p, c) => {
+    const out = new Float32Array(p.length + b[c].length);
+    out.set(p);
+    out.set(b[c], p.length);
+    return out;
+  });
 }
