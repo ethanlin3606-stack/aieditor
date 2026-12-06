@@ -1,10 +1,8 @@
 name: editor
 
 on:
+  # No paths filter on PRs: every PR gets a status, so the check can safely be made required.
   pull_request:
-    paths:
-      - "editor/**"
-      - ".github/workflows/editor.yml"
   push:
     branches: [main]
     # trend-scout/ is an unrelated project: changes only there should not rebuild or redeploy the editor.
