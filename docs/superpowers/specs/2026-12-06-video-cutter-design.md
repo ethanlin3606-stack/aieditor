@@ -36,7 +36,11 @@ The owner is building a creator business: tools that find trends (Trend Scout, a
 
 ### Platform
 - Static site in `aieditor/editor/`, built with Vite + TypeScript, deployed to GitHub Pages by a GitHub Actions workflow. The repo is public, so Pages is free. The owner turns Pages on once: Settings → Pages → Source: GitHub Actions.
-- Supported: **desktop Chrome and Edge** (full WebCodecs, including AAC audio encode, and the File System Access API). Other browsers get a clear "use Chrome or Edge" message, not a broken page.
+- **Computers and phones** (owner: "both is fine"). Decide what to offer by testing for the features the browser has (WebCodecs video/audio encode and decode, File System Access, WebGPU), not by browser name:
+  - **Full mode** (desktop Chrome/Edge): everything below. Export streams to a file the user picks, so any length works. Whisper `base`, using WebGPU where the browser has it.
+  - **Light mode** (phones, Safari, Firefox; any browser that has WebCodecs encode but not File System Access): the same screens, laid out for touch. Export builds the file in memory, then offers it through Save/Share, so phone videos are capped at about **15 minutes of output** and the cap is shown before work starts. Whisper uses `tiny` (smaller and faster) by default. Audio is encoded to AAC where the browser supports it; otherwise, Opus in WebM.
+  - **Unsupported** (no WebCodecs encode): a clear message naming a browser that works. Never a broken page.
+- Layout: the queue is a side list on wide screens and a top tab bar on phones. Touch targets are at least 44 px, and cut edges are dragged with large handles.
 - Input formats: MP4/MOV (H.264/HEVC where the browser can decode them) and WebM. Video is read with **Mediabunny**, which reads lazily from the file, so a long video is never loaded whole.
 
 ### Flow per video (each is a "job" in the queue)
@@ -85,8 +89,8 @@ The owner is building a creator business: tools that find trends (Trend Scout, a
 - `ui/`: screens.
 
 ## Testing
-- Unit tests (Vitest) for everything in `core/`.
-- End-to-end (Playwright, Chrome): use a generated test video (ffmpeg: tone or speech with known silent gaps). Check that the proposals match the gaps; approve some and decline others; export; then confirm the output duration equals the kept time ± 1 frame, and that ffprobe reads it as valid H.264/AAC.
+- Unit tests (Vitest) for everything in `core/`, plus the capability → mode decision.
+- End-to-end (Playwright, desktop Chrome, plus one run with an emulated phone in light mode): use a generated test video (ffmpeg: tone or speech with known silent gaps). Check that the proposals match the gaps; approve some and decline others; export; then confirm the output duration equals the kept time ± 1 frame, and that ffprobe reads it as valid H.264/AAC.
 - A long-video check: a 60-minute generated video analyzes without memory growing beyond a fixed limit.
 
 ## Left to the builder
