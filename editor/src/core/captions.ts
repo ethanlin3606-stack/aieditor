@@ -71,6 +71,17 @@ export function splitLine(lines: CaptionLine[], id: string, atWordIndex: number)
   if (atWordIndex < 1 || atWordIndex >= line.words.length) return lines;
   const head = makeLine(line.words.slice(0, atWordIndex));
   const tail = makeLine(line.words.slice(atWordIndex));
+  if (line.text !== joinText(line.words)) {
+    // The user edited the text: keep it. Same word count -> split at the same index;
+    // otherwise all edited text goes to the first half and the second keeps its original words.
+    const tokens = line.text.split(/\s+/).filter(Boolean);
+    if (tokens.length === line.words.length) {
+      head.text = tokens.slice(0, atWordIndex).join(" ");
+      tail.text = tokens.slice(atWordIndex).join(" ");
+    } else {
+      head.text = line.text;
+    }
+  }
   return dedupeIds([...lines.slice(0, i), { ...head, id: line.id }, tail, ...lines.slice(i + 1)]);
 }
 

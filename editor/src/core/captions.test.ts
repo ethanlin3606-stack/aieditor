@@ -71,6 +71,19 @@ describe("edit functions", () => {
     expect(new Set(out.map((l) => l.id)).size).toBe(4);
     expect(lines).toHaveLength(3);
   });
+  it("splitLine keeps edited text (same word count)", () => {
+    const edited = editText(lines, lines[0].id, "Hello big world");
+    const out = splitLine(edited, lines[0].id, 1);
+    expect(out[0].text).toBe("Hello");
+    expect(out[1].text).toBe("big world");
+    expect(out[1].words.map((x) => x.text)).toEqual(["w1", "w2"]);
+  });
+  it("splitLine after edit with different word count keeps all edited text on the first half", () => {
+    const edited = editText(lines, lines[0].id, "Hello there");
+    const out = splitLine(edited, lines[0].id, 2);
+    expect(out[0].text).toBe("Hello there");
+    expect(out[1].text).toBe("w2");
+  });
   it("splitLine ignores out-of-range index", () => {
     expect(splitLine(lines, lines[0].id, 0)).toBe(lines);
     expect(splitLine(lines, lines[0].id, 3)).toBe(lines);
