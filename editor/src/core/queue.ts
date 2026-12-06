@@ -83,7 +83,7 @@ export const stepBefore: Record<HeavyStep, Step> = {
 
 export function nextHeavy(jobs: Job[]): { job: Job; step: HeavyStep } | null {
   if (jobs.some((j) => isHeavy(j.step))) return null;
-  for (const job of jobs) if (job.pendingHeavy) return { job, step: job.pendingHeavy };
+  for (const job of jobs) if (job.pendingHeavy && !job.needsFile) return { job, step: job.pendingHeavy };
   return null;
 }
 
@@ -93,7 +93,7 @@ const bad = (job: Job, ev: string): never => {
 
 export function advance(job: Job, event: JobEvent): Job {
   const ev = event.type;
-  switch (ev) {
+  switch (event.type) {
     case "start": {
       const next = job.pendingHeavy;
       const okFrom = next === "exporting" ? job.step === "review-captions" || job.step === "review-cuts" : next && job.step === stepBefore[next];
@@ -102,9 +102,9 @@ export function advance(job: Job, event: JobEvent): Job {
     }
     case "progress":
       if (!isHeavy(job.step)) return bad(job, ev);
-      return { ...job, progress: Math.min(1, Math.max(0, (event as { p: number }).p)) };
+      return { ...job, progress: Math.min(1, Math.max(0, event.p)) };
     case "finish": {
-      const merged = { ...job, ...(event as { payload: Partial<Job> }).payload, progress: 0, pendingHeavy: null };
+      const merged = { ...job, ...event.payload, progress: 0, pendingHeavy: null };
       if (job.step === "analyzing") return { ...merged, step: "review-cuts" };
       if (job.step === "transcribing") return { ...merged, step: "review-captions" };
       if (job.step === "exporting") return { ...merged, step: "done", progress: 1 };
@@ -112,7 +112,7 @@ export function advance(job: Job, event: JobEvent): Job {
     }
     case "fail":
       if (!isHeavy(job.step)) return bad(job, ev);
-      return { ...job, step: "failed", failedStep: job.step, error: (event as { message: string }).message, pendingHeavy: null };
+      return { ...job, step: "failed", failedStep: job.step, error: event.message, pendingHeavy: null };
     case "cancel":
       if (job.step === "analyzing") return { ...job, step: "queued", pendingHeavy: "analyzing", progress: 0 };
       if (job.step === "transcribing") return { ...job, step: "review-cuts", pendingHeavy: null, progress: 0 };

@@ -31,8 +31,39 @@ async function tx<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRe
 const pending = new Map<string, { job: Job; timer: ReturnType<typeof setTimeout> }>();
 const inflight = new Set<Promise<unknown>>();
 
+const errorListeners = new Set<(err: unknown, key: string) => void>();
+
+/** Subscribe to failed autosaves (quota, DataCloneError, blocked open...). Returns unsubscribe. */
+export function onSaveError(cb: (err: unknown, key: string) => void): () => void {
+  errorListeners.add(cb);
+  return () => void errorListeners.delete(cb);
+}
+
+function reportError(err: unknown, key: string): void {
+  console.error(`autosave failed for ${key}`, err);
+  for (const cb of [...errorListeners]) {
+    try {
+      cb(err, key);
+    } catch {
+      /* listener errors must not break saving */
+    }
+  }
+}
+
+/** Keys deleted by the user; late saves for them are ignored until revived. */
+const deleted = new Set<string>();
+/** Write failures not yet surfaced through flushSaves. */
+let failures: unknown[] = [];
+
 function write(job: Job): Promise<void> {
-  const p = tx("readwrite", (s) => s.put(job)).then(() => undefined);
+  const p = tx("readwrite", (s) => s.put(job)).then(
+    () => undefined,
+    (err) => {
+      failures.push(err);
+      reportError(err, job.key);
+      throw err;
+    },
+  );
   inflight.add(p);
   const done = () => inflight.delete(p);
   p.then(done, done);
@@ -40,7 +71,9 @@ function write(job: Job): Promise<void> {
 }
 
 /** Debounced (500 ms per job key, latest wins). */
-export function saveJob(job: Job): void {
+export function saveJob(job: Job, opts: { revive?: boolean } = {}): void {
+  if (opts.revive) deleted.delete(job.key);
+  else if (deleted.has(job.key)) return;
   const prev = pending.get(job.key);
   if (prev) clearTimeout(prev.timer);
   const timer = setTimeout(() => {
@@ -55,11 +88,17 @@ export async function flushSaves(): Promise<void> {
   const jobs = [...pending.values()];
   pending.clear();
   for (const p of jobs) clearTimeout(p.timer);
-  for (const p of jobs) write(p.job).catch(() => undefined);
+  for (const p of jobs) void write(p.job).catch(() => undefined); // reported via onSaveError; flush rejects below
   await Promise.allSettled([...inflight]);
+  if (failures.length) {
+    const [first] = failures;
+    failures = [];
+    throw first;
+  }
 }
 
 export async function deleteJob(key: string): Promise<void> {
+  deleted.add(key);
   const p = pending.get(key);
   if (p) {
     clearTimeout(p.timer);

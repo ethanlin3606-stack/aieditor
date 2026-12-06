@@ -1,7 +1,10 @@
 import "fake-indexeddb/auto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { advance, newJob } from "../core/queue";
-import { deleteJob, flushSaves, loadJobs, saveJob } from "./db";
+import { deleteJob, flushSaves, loadJobs, onSaveError, saveJob as save } from "./db";
+import type { Job } from "../core/queue";
+
+const saveJob = (j: Job) => save(j, { revive: true });
 
 const job = (n: string) => newJob({ name: n, size: 1, lastModified: 1 });
 
@@ -62,5 +65,32 @@ describe("db", () => {
     await deleteJob(a.key);
     await flushSaves();
     expect(await loadJobs()).toHaveLength(0);
+  });
+
+  it("reports failed writes via onSaveError and flushSaves rejects", async () => {
+    const cb = vi.fn();
+    const off = onSaveError(cb);
+    const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const bad = { ...job("bad"), loudness: (() => 1) as unknown as number[] };
+    saveJob(bad);
+    await expect(flushSaves()).rejects.toBeDefined();
+    expect(cb).toHaveBeenCalledTimes(1);
+    expect(cb.mock.calls[0][1]).toBe(bad.key);
+    expect(err).toHaveBeenCalled();
+    off();
+    err.mockRestore();
+    await flushSaves(); // failures were consumed
+  });
+  it("ignores late saves after deleteJob until revived", async () => {
+    const a = job("a");
+    saveJob(a);
+    await flushSaves();
+    await deleteJob(a.key);
+    save({ ...a, progress: 0.5 });
+    await flushSaves();
+    expect(await loadJobs()).toHaveLength(0);
+    save(a, { revive: true });
+    await flushSaves();
+    expect(await loadJobs()).toHaveLength(1);
   });
 });

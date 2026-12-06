@@ -46,6 +46,12 @@ describe("nextHeavy", () => {
     expect(s.lines).toEqual([]);
     expect(nextHeavy([s])?.step).toBe("exporting");
   });
+  it("skips jobs that still need their file", () => {
+    const a = { ...mk("a"), needsFile: true };
+    const b = mk("b");
+    expect(nextHeavy([a, b])?.job.key).toBe(b.key);
+    expect(nextHeavy([a])).toBeNull();
+  });
   it("removing the heavy job lets the next be picked", () => {
     const a = advance(mk("a"), { type: "start" });
     const b = mk("b");
