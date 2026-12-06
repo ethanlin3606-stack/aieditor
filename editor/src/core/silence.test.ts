@@ -23,6 +23,26 @@ function build(segs: [number, number][]): Float32Array {
   return out;
 }
 
+/** Deterministic uniform white noise (mulberry32) with RMS = dB per segment. */
+function noise(segs: [number, number][], seed: number): Float32Array {
+  let t = seed >>> 0;
+  const rand = () => {
+    t = (t + 0x6d2b79f5) >>> 0;
+    let x = t;
+    x = Math.imul(x ^ (x >>> 15), x | 1);
+    x ^= x + Math.imul(x ^ (x >>> 7), x | 61);
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+  };
+  const total = segs.reduce((a, [s]) => a + Math.round(s * SR), 0);
+  const out = new Float32Array(total);
+  let i = 0;
+  for (const [sec, db] of segs) {
+    const a = amp(db) * Math.sqrt(3); // uniform [-a, a] has RMS a / sqrt(3)
+    for (let k = 0, n = Math.round(sec * SR); k < n; k++, i++) out[i] = a * (2 * rand() - 1);
+  }
+  return out;
+}
+
 function analyse(samples: Float32Array, minPause = 0.5, sensitivity = 0.5) {
   const db = rmsWindows(samples, SR);
   return detectSilences(db, WIN, { minPause, sensitivity });
@@ -70,19 +90,16 @@ describe("detectSilences", () => {
   it("all tone gives []", () => {
     expect(analyse(build([[3, -10]]))).toEqual([]);
   });
-  it("finds gaps relative to a -45 dB noise floor", () => {
-    const s = build([[1, -10], [0.8, -60], [1, -10]]);
-    // add background noise bed at -45 dB under everything except... use segments instead
-    const bed = build([[1, -45], [0.8, -45], [1, -45]]);
-    const mixed = s.map((v, i) => v + bed[i] * 0.5);
-    // gap = bed only at about -51 dB; tone regions ~ -10
-    const r = analyse(mixed);
+  it("tone over a -51 dB background bed still finds the pause (relative floor)", () => {
+    const tone = build([[1, -10], [0.8, -90], [1, -10]]);
+    const bed = noise([[2.8, -51]], 1);
+    const r = analyse(tone.map((v, i) => v + bed[i]));
     expect(r).toHaveLength(1);
     expect(Math.abs(r[0].start - 1.0)).toBeLessThanOrEqual(0.02);
     expect(Math.abs(r[0].end - 1.8)).toBeLessThanOrEqual(0.02);
   });
-  it("noise at -45 dB with -60 dB gaps finds the gap", () => {
-    const r = analyse(build([[1, -45], [0.8, -60], [1, -45]]));
+  it("noise at -40 dB with -60 dB gaps finds the gap", () => {
+    const r = analyse(noise([[1, -40], [0.8, -60], [1, -40]], 42));
     expect(r).toHaveLength(1);
     expect(Math.abs(r[0].start - 1.0)).toBeLessThanOrEqual(0.02);
     expect(Math.abs(r[0].end - 1.8)).toBeLessThanOrEqual(0.02);
