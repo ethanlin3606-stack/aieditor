@@ -697,6 +697,7 @@ class App {
       asr: (k) => this.asr.get(k) ?? null,
       capMessage: (j) => this.capMessage(j),
       exportJob: (k, withCaptions) => this.requestExport(k, withCaptions),
+      backToCuts: (k) => this.apply(k, { type: "backToCuts" }),
     }, player);
     el.append(captions.el);
     editor.captions = captions;

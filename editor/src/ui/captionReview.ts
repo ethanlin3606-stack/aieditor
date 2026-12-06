@@ -19,6 +19,8 @@ export type CaptionHost = {
   capMessage(job: Job): string | null;
   /** Starts an export (asks for a file first in full mode). Must be called straight from the click. */
   exportJob(key: string, captions: boolean): void;
+  /** Back to cut review; the captions are kept (no re-transcribe) and split where a new cut crosses a line. */
+  backToCuts(key: string): void;
 };
 
 const NUDGE = 0.1;
@@ -77,6 +79,7 @@ export class CaptionReview {
   private readonly rows = new Map<string, Row>();
   private readonly capNote: HTMLElement;
   private readonly exportBtn: HTMLButtonElement;
+  private readonly backBtn: HTMLButtonElement;
   private sought = false;
 
   constructor(
@@ -128,6 +131,7 @@ export class CaptionReview {
 
     this.capNote = h("div", { class: "notice warn", hidden: true });
     this.exportBtn = h("button", { type: "button", class: "primary", onclick: () => this.host.exportJob(this.job.key, true) }, "Export with captions →");
+    this.backBtn = h("button", { type: "button", class: "ghost", onclick: () => this.host.backToCuts(this.job.key) }, "← Back to cuts");
     this.el = h(
       "div",
       { class: "caption-review" },
@@ -138,6 +142,7 @@ export class CaptionReview {
       h(
         "div",
         { class: "actions" },
+        this.backBtn,
         h("button", { type: "button", class: "ghost", onclick: () => this.host.exportJob(this.job.key, false) }, "Skip captions"),
         h("span", { class: "spacer" }),
         this.exportBtn,
@@ -196,6 +201,7 @@ export class CaptionReview {
     this.capNote.textContent = cap ?? "";
     const empty = job.duration !== undefined && outputDuration(job.cuts, job.duration) <= 0;
     this.exportBtn.disabled = transcribing || !!cap || empty || !lines.length;
+    this.backBtn.hidden = job.step !== "review-captions";
     this.markActive(this.player.time);
   }
 

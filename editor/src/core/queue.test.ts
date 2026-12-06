@@ -111,3 +111,42 @@ describe("advance", () => {
     expect(() => advance(mk("a"), { type: "cancel" })).toThrow();
   });
 });
+
+describe("back to cuts after captions", () => {
+  const words = [
+    { text: "a", start: 1, end: 1.3 },
+    { text: "b", start: 1.6, end: 1.9 },
+  ];
+  const captions = () => {
+    let j = advance(reviewCuts("a"), { type: "submitCuts" });
+    j = advance(j, { type: "start" });
+    return advance(j, { type: "finish", payload: { words, lines: [{ id: "l1000", words, text: "A B", start: 1, end: 1.9 }] } });
+  };
+
+  it("backToCuts returns to cut review keeping the words and lines", () => {
+    const j = advance(captions(), { type: "backToCuts" });
+    expect(j.step).toBe("review-cuts");
+    expect(j.pendingHeavy).toBeNull();
+    expect(j.words).toEqual(words);
+    expect(j.lines?.[0].text).toBe("A B");
+  });
+
+  it("submitting cuts again goes straight to captions (no re-transcribe), splitting lines at new cuts", () => {
+    const back = advance(captions(), { type: "backToCuts" });
+    const cuts = [{ id: "c", start: 1.35, end: 1.55, state: "approved" as const, edited: false }];
+    const j = advance({ ...back, cuts }, { type: "submitCuts" });
+    expect(j.step).toBe("review-captions");
+    expect(j.pendingHeavy).toBeNull();
+    expect(nextHeavy([j])).toBeNull();
+    expect(j.lines?.map((l) => l.text)).toEqual(["A", "B"]);
+  });
+
+  it("backToCuts is only valid from caption review", () => {
+    expect(() => advance(reviewCuts("a"), { type: "backToCuts" })).toThrow(/backToCuts/);
+  });
+
+  it("skipping captions from cut review keeps earlier caption edits on the job", () => {
+    const back = advance(captions(), { type: "backToCuts" });
+    expect(advance(back, { type: "skipCaptions" }).lines?.[0].text).toBe("A B");
+  });
+});

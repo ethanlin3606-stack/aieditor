@@ -9,6 +9,7 @@ import {
   linesForOutput,
   mergeWithNext,
   nudge,
+  splitAtCuts,
   splitLine,
   type Word,
 } from "./captions";
@@ -215,5 +216,42 @@ describe("captionAt (shared by preview and export)", () => {
     const legacy = lines.map((l, i) => (i === 1 ? { ...l, start: 0.5 } : l));
     expect(captionAt(legacy, 0.6)?.id).toBe(lines[1].id);
     expect(captionAt(legacy, 0.4)?.id).toBe(lines[0].id);
+  });
+});
+
+describe("splitAtCuts (cuts changed after captions)", () => {
+  // Two 3-word lines: a b c (0–1.05) and d e f (1.2–2.25); words 0.25 s long, 0.15 s apart.
+  const words = ["a", "b", "c", "d", "e", "f"].map((t, i) => w(t, i * 0.4, i * 0.4 + 0.25));
+  const lines = groupWords(words, []);
+
+  it("leaves lines that no approved cut crosses untouched (edits and nudges kept)", () => {
+    const edited = nudge(editText(lines, lines[0].id, "A B C"), lines[0].id, 0, 0.1);
+    const out = splitAtCuts(edited, [cut(1.16, 1.19), cut(0.27, 0.38, "pending"), cut(0.3, 0.35, "declined")]);
+    expect(out).toEqual(edited);
+    expect(out[0]).toBe(edited[0]);
+  });
+
+  it("splits a line that now crosses an approved cut, at the cut, keeping edited words", () => {
+    const edited = editText(lines, lines[0].id, "A B C");
+    const out = splitAtCuts(edited, [cut(0.27, 0.38)]); // between "a" (ends 0.25) and "b" (starts 0.4)
+    expect(out.map((l) => l.text)).toEqual(["A", "B C", "d e f"]);
+    expect(out.map((l) => l.words.map((x) => x.text))).toEqual([["a"], ["b", "c"], ["d", "e", "f"]]);
+    expect(out[0].id).toBe(lines[0].id);
+    expect(out[1].start).toBeCloseTo(0.4);
+    expect(out[2]).toBe(edited[1]);
+    expect(new Set(out.map((l) => l.id)).size).toBe(3);
+  });
+
+  it("splits at every crossing cut and keeps a nudged outer start/end", () => {
+    const nudged = nudge(lines, lines[1].id, -0.1, 0.1); // 1.1–2.35
+    const out = splitAtCuts(nudged, [cut(1.47, 1.58), cut(1.87, 1.98)]);
+    expect(out.slice(1).map((l) => l.text)).toEqual(["d", "e", "f"]);
+    expect(out[1].start).toBeCloseTo(1.1);
+    expect(out[3].end).toBeCloseTo(2.35);
+  });
+
+  it("an edited line whose word count changed keeps all its text on the first piece", () => {
+    const edited = editText(lines, lines[0].id, "Hello");
+    expect(splitAtCuts(edited, [cut(0.27, 0.38)]).slice(0, 2).map((l) => l.text)).toEqual(["Hello", "b c"]);
   });
 });

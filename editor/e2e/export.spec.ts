@@ -155,6 +155,42 @@ test.describe("desktop", () => {
     await expect(page.getByRole("link", { name: /Download gaps-cut\./ })).toBeVisible();
     await expect(page.getByRole("button", { name: "Open next video in queue" })).toBeDisabled();
   });
+  test("← Back to cuts from captions: no re-transcribe; edits kept; a line crossing a new cut is split", async ({ page }) => {
+    // "two three" spans the 2.0–3.0 gap; it is one line while that cut is declined.
+    const words = [
+      { text: "one", start: 0.2, end: 0.5 },
+      { text: "two", start: 1.6, end: 1.95 },
+      { text: "three", start: 2.3, end: 2.6 },
+      { text: "four", start: 3.1, end: 3.4 },
+    ];
+    await page.addInitScript((w) => {
+      const g = globalThis as unknown as { __asrCalls: number };
+      g.__asrCalls = 0;
+      Object.defineProperty(globalThis, "__FAKE_ASR__", { configurable: true, get: () => (g.__asrCalls++, w) });
+    }, words);
+    await open(page);
+    await page.locator("#add-input").setInputFiles(GAPS);
+    await expect(cutRows(page)).toHaveCount(2, { timeout: 60_000 });
+    await page.getByLabel("Padding").fill("0");
+    await cutRows(page).nth(0).getByRole("button", { name: "Decline" }).click();
+    await cutRows(page).nth(1).getByRole("button", { name: "Approve" }).click();
+    await page.getByRole("button", { name: /Next: captions/ }).click();
+    await expect(captionInputs(page)).toHaveCount(3, { timeout: 30_000 });
+    await expect(captionInputs(page).nth(1)).toHaveValue("two three");
+    await page.getByLabel("Caption 1 text").fill("ONE");
+
+    await page.getByRole("button", { name: "← Back to cuts" }).click();
+    await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "review-cuts");
+    await expect(cutRows(page).nth(0)).toHaveAttribute("data-state", "declined");
+    await cutRows(page).nth(0).getByRole("button", { name: "Approve" }).click();
+    await page.getByRole("button", { name: /Next: captions/ }).click();
+
+    await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "review-captions");
+    await expect(captionInputs(page)).toHaveCount(4);
+    expect(await captionInputs(page).evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value))).toEqual(["ONE", "two", "three", "four"]);
+    expect(await page.evaluate(() => (globalThis as unknown as { __asrCalls: number }).__asrCalls)).toBe(1);
+  });
+
   test("full mode: Export asks for a file and streams into it; a cancelled export leaves no file", async ({ page }) => {
     await injectWords(page);
     await page.addInitScript(() => {

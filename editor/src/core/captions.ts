@@ -46,7 +46,7 @@ export function groupWords(words: Word[], cuts: Cut[], opts: GroupOpts = DEFAULT
         cur.length >= opts.maxWords ||
         word.end - cur[0].start > opts.maxDur ||
         word.start - prev.end > MAX_GAP ||
-        approved.some((c) => c.start < word.start && c.end > prev.end);
+        cutBetween(approved, prev, word);
       if (split) {
         groups.push(cur);
         cur = [];
@@ -83,6 +83,42 @@ export function splitLine(lines: CaptionLine[], id: string, atWordIndex: number)
     }
   }
   return dedupeIds([...lines.slice(0, i), { ...head, id: line.id }, tail, ...lines.slice(i + 1)]);
+}
+
+/** Whether an approved cut lies wholly between two consecutive words (the same rule groupWords splits on). */
+const cutBetween = (approved: Cut[], prev: Word, next: Word) => approved.some((c) => c.start < next.start && c.end > prev.end);
+
+/**
+ * After the cuts changed (back from captions to cut review): lines that no approved cut crosses are
+ * returned as they are, edits and nudges included. A line that now crosses one is split there, like
+ * splitLine: edited text is split by word when it still has one token per word, otherwise it all stays
+ * on the first piece. The pieces keep the line's outer (possibly nudged) start and end.
+ */
+export function splitAtCuts(lines: CaptionLine[], cuts: Cut[]): CaptionLine[] {
+  const approved = cuts.filter((c) => c.state === "approved");
+  if (!approved.length) return lines;
+  let changed = false;
+  const out: CaptionLine[] = [];
+  for (const line of lines) {
+    const at: number[] = [];
+    for (let k = 1; k < line.words.length; k++) if (cutBetween(approved, line.words[k - 1], line.words[k])) at.push(k);
+    if (!at.length) {
+      out.push(line);
+      continue;
+    }
+    changed = true;
+    const bounds = [0, ...at, line.words.length];
+    const pieces = bounds.slice(0, -1).map((from, i) => makeLine(line.words.slice(from, bounds[i + 1])));
+    if (line.text !== joinText(line.words)) {
+      const tokens = line.text.split(/\s+/).filter(Boolean);
+      if (tokens.length === line.words.length) pieces.forEach((p, i) => (p.text = tokens.slice(bounds[i], bounds[i + 1]).join(" ")));
+      else pieces[0].text = line.text;
+    }
+    pieces[0] = { ...pieces[0], id: line.id, start: line.start };
+    pieces[pieces.length - 1].end = line.end;
+    out.push(...pieces);
+  }
+  return changed ? dedupeIds(out) : lines;
 }
 
 /** Merges a line with the one after it; no-op for the last line. */

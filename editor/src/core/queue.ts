@@ -1,5 +1,5 @@
 import type { Cut } from "./cuts";
-import type { CaptionLine, Word } from "./captions";
+import { groupWords, splitAtCuts, type CaptionLine, type Word } from "./captions";
 
 export type Step =
   | "queued"
@@ -48,6 +48,7 @@ export type JobEvent =
   | { type: "fail"; message: string }
   | { type: "cancel" }
   | { type: "submitCuts" }
+  | { type: "backToCuts" }
   | { type: "submitCaptions" }
   | { type: "skipCaptions" }
   | { type: "retry" };
@@ -120,13 +121,23 @@ export function advance(job: Job, event: JobEvent): Job {
       return bad(job, ev);
     case "submitCuts":
       if (job.step !== "review-cuts") return bad(job, ev);
+      // Already transcribed (back from captions): the words cover the whole original timeline, so no
+      // re-transcribe; lines that now cross a cut are split there, the rest keep their edits.
+      if (job.words) {
+        const lines = job.lines ? splitAtCuts(job.lines, job.cuts) : groupWords(job.words, job.cuts);
+        return { ...job, step: "review-captions", pendingHeavy: null, lines };
+      }
       return { ...job, pendingHeavy: "transcribing" };
+    case "backToCuts":
+      if (job.step !== "review-captions") return bad(job, ev);
+      return { ...job, step: "review-cuts", pendingHeavy: null };
     case "submitCaptions":
       if (job.step !== "review-captions") return bad(job, ev);
       return { ...job, pendingHeavy: "exporting" };
     case "skipCaptions":
       if (job.step !== "review-cuts") return bad(job, ev);
-      return { ...job, lines: [], pendingHeavy: "exporting" };
+      // Caption lines from an earlier pass (back from captions) are kept, unused, for a later return.
+      return { ...job, lines: job.lines ?? [], pendingHeavy: "exporting" };
     case "retry": {
       if (job.step !== "failed" || !job.failedStep) return bad(job, ev);
       return { ...job, step: stepBefore[job.failedStep], pendingHeavy: job.failedStep, failedStep: undefined, error: undefined, progress: 0 };
