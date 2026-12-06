@@ -3,6 +3,7 @@ import type { Cut } from "./cuts";
 import {
   activeWordIndex,
   canMerge,
+  captionAt,
   editText,
   groupWords,
   linesForOutput,
@@ -101,10 +102,30 @@ describe("edit functions", () => {
     expect(mergeWithNext(lines, lines[2].id)).toBe(lines);
   });
   it("nudge shifts start/end", () => {
-    const out = nudge(lines, lines[0].id, -0.1, 0.2);
-    expect(out[0].start).toBeCloseTo(-0.1);
-    expect(out[0].end).toBeCloseTo(1.05);
-    expect(lines[0].start).toBe(0);
+    // lines: 0–0.85, 0.9–1.75, 1.8–2.05
+    const out = nudge(lines, lines[1].id, -0.03, 0.02);
+    expect(out[1].start).toBeCloseTo(0.87);
+    expect(out[1].end).toBeCloseTo(1.77);
+    expect(lines[1].start).toBeCloseTo(0.9);
+  });
+  it("nudge never moves a start before the previous line's end", () => {
+    const out = nudge(lines, lines[1].id, -0.3, 0);
+    expect(out[1].start).toBe(lines[0].end);
+  });
+  it("nudge never moves an end past the next line's start", () => {
+    const out = nudge(lines, lines[0].id, 0, 0.3);
+    expect(out[0].end).toBe(lines[1].start);
+  });
+  it("nudge never moves the first start below 0 or the last end past `maxEnd`", () => {
+    expect(nudge(lines, lines[0].id, -0.5, 0)[0].start).toBe(0);
+    expect(nudge(lines, lines[2].id, 0, 5, 2.5)[2].end).toBe(2.5);
+  });
+  it("nudge leaves an already-overlapping edge where it is instead of jumping it", () => {
+    const overlapping = nudge(lines, lines[1].id, 0, 0); // no-op
+    const legacy = overlapping.map((l, i) => (i === 1 ? { ...l, start: 0.8 } : l)); // starts before line 0 ends
+    const out = nudge(legacy, lines[1].id, -0.1, 0);
+    expect(out[1].start).toBe(0.8);
+    expect(nudge(legacy, lines[1].id, 0.02, 0)[1].start).toBeCloseTo(0.82);
   });
   it("nudge never inverts the line", () => {
     const out = nudge(lines, lines[0].id, 5, 0);
@@ -177,5 +198,22 @@ describe("canMerge", () => {
   it("refuses the last line and unknown ids", () => {
     expect(canMerge(lines, lines[2].id, [])).toBe(false);
     expect(canMerge(lines, "nope", [])).toBe(false);
+  });
+});
+
+describe("captionAt (shared by preview and export)", () => {
+  const lines = groupWords(seven, []); // 0–0.85, 0.9–1.75, 1.8–2.05
+  it("finds the line on screen at source time t (start inclusive, end exclusive)", () => {
+    expect(captionAt(lines, 0)?.id).toBe(lines[0].id);
+    expect(captionAt(lines, 0.84)?.id).toBe(lines[0].id);
+    expect(captionAt(lines, 0.85)).toBeNull();
+    expect(captionAt(lines, 0.9)?.id).toBe(lines[1].id);
+    expect(captionAt(lines, 2.05)).toBeNull();
+    expect(captionAt([], 1)).toBeNull();
+  });
+  it("with overlapping lines (older saved edits) picks the later-starting one", () => {
+    const legacy = lines.map((l, i) => (i === 1 ? { ...l, start: 0.5 } : l));
+    expect(captionAt(legacy, 0.6)?.id).toBe(lines[1].id);
+    expect(captionAt(legacy, 0.4)?.id).toBe(lines[0].id);
   });
 });

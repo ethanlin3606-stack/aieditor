@@ -111,13 +111,30 @@ export function canMerge(lines: CaptionLine[], id: string, cuts: Cut[]): boolean
   return !cuts.some((c) => c.state === "approved" && c.start < b.start && c.end > a.end);
 }
 
-/** Shifts a line's start/end by the given seconds; the end never goes before the start. */
-export function nudge(lines: CaptionLine[], id: string, dStart: number, dEnd: number): CaptionLine[] {
-  return lines.map((l) => {
-    if (l.id !== id) return l;
-    const start = l.start + dStart;
-    return { ...l, start, end: Math.max(start, l.end + dEnd) };
-  });
+/**
+ * Shifts a line's start/end by the given seconds. Never overlaps a neighbour: the start stops at the
+ * previous line's end (or 0) and the end at the next line's start (or `maxEnd`). The end never goes
+ * before the start. An edge that already overlaps (older saved edits) is not jumped, only kept from growing.
+ */
+export function nudge(lines: CaptionLine[], id: string, dStart: number, dEnd: number, maxEnd = Infinity): CaptionLine[] {
+  const i = lines.findIndex((l) => l.id === id);
+  if (i < 0) return lines;
+  const l = lines[i];
+  const minStart = Math.min(l.start, i > 0 ? lines[i - 1].end : 0);
+  const maxStop = Math.max(l.end, i < lines.length - 1 ? lines[i + 1].start : maxEnd);
+  const start = Math.min(Math.max(minStart, l.start + dStart), l.end);
+  const end = Math.max(start, Math.min(maxStop, l.end + dEnd));
+  return lines.map((x, k) => (k === i ? { ...l, start, end } : x));
+}
+
+/**
+ * The caption on screen at source time `t` (start inclusive, end exclusive); null in a gap. If lines
+ * overlap, the later-starting one wins. The preview and the export both use this, so they always agree.
+ */
+export function captionAt(lines: readonly CaptionLine[], t: number): CaptionLine | null {
+  let best: CaptionLine | null = null;
+  for (const l of lines) if (t >= l.start && t < l.end && (!best || l.start > best.start)) best = l;
+  return best;
 }
 
 /** Maps lines to output time through approved cuts: drops lines fully inside a cut, clips ones that straddle. */

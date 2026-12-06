@@ -1,6 +1,6 @@
 // Caption review: speech-model / transcription progress, then the caption lines (edit, split, merge,
 // nudge), the style picker and the export / skip actions. The preview is the shared Player.
-import { canMerge, editText, mergeWithNext, nudge, splitLine, type CaptionLine } from "../core/captions";
+import { canMerge, captionAt, editText, mergeWithNext, nudge, splitLine, type CaptionLine } from "../core/captions";
 import { outputDuration } from "../core/cuts";
 import type { CaptionStyle, Job } from "../core/queue";
 import type { AsrProgress } from "../asr/client";
@@ -279,22 +279,25 @@ export class CaptionReview {
       case "merge":
         if (canMerge(lines, line.id, this.job.cuts)) this.setLines(mergeWithNext(lines, line.id));
         return;
+      // nudge() keeps the line inside [0, duration] and off its neighbours.
       case "start-":
-        return this.setLines(nudge(lines, line.id, -Math.min(NUDGE, line.start), 0));
+        return this.setLines(nudge(lines, line.id, -NUDGE, 0, dur));
       case "start+":
-        return this.setLines(nudge(lines, line.id, Math.min(NUDGE, line.end - line.start), 0));
+        return this.setLines(nudge(lines, line.id, NUDGE, 0, dur));
       case "end-":
-        return this.setLines(nudge(lines, line.id, 0, -Math.min(NUDGE, line.end - line.start)));
+        return this.setLines(nudge(lines, line.id, 0, -NUDGE, dur));
       case "end+":
-        return this.setLines(nudge(lines, line.id, 0, Math.max(0, Math.min(NUDGE, dur - line.end))));
+        return this.setLines(nudge(lines, line.id, 0, NUDGE, dur));
     }
   }
 
-  /** Marks the row whose line is on screen at source time t. */
+  /** Marks the row whose line is on screen at source time t (the same rule as the preview and export). */
   private markActive(t: number): void {
-    for (const line of this.job.lines ?? []) {
+    const lines = this.job.lines ?? [];
+    const on = captionAt(lines, t);
+    for (const line of lines) {
       const row = this.rows.get(line.id);
-      if (row) row.li.dataset.active = String(t >= line.start && t < line.end);
+      if (row) row.li.dataset.active = String(line === on);
     }
   }
 }

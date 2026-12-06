@@ -1,5 +1,5 @@
 // Preview player: a <video> that skips approved cuts by seeking, with captions drawn on an overlay canvas.
-import type { CaptionLine } from "../core/captions";
+import { captionAt, type CaptionLine } from "../core/captions";
 import type { Cut } from "../core/cuts";
 import type { CaptionStyle } from "../core/queue";
 import { drawCaption } from "./drawCaption";
@@ -208,7 +208,6 @@ export class Player {
     ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     const lines = this.data?.lines;
     if (!lines?.length || !this.data) return;
-    const line = lines.find((l) => t >= l.start && t < l.end) ?? null;
-    drawCaption(ctx, this.canvas.width, this.canvas.height, line, this.data.style, t);
+    drawCaption(ctx, this.canvas.width, this.canvas.height, captionAt(lines, t), this.data.style, t);
   }
 }

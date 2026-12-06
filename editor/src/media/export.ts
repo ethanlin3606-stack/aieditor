@@ -13,7 +13,7 @@ import {
   type StreamTargetChunk,
 } from "mediabunny";
 import type { Mode } from "../core/capabilities";
-import { linesForOutput, type CaptionLine } from "../core/captions";
+import { captionAt, linesForOutput, type CaptionLine } from "../core/captions";
 import { keptRanges, type Cut } from "../core/cuts";
 import type { CaptionStyle } from "../core/queue";
 import type { Range } from "../core/types";
@@ -95,7 +95,8 @@ export async function exportVideo(
   const input = openInput(file);
   let fileSink: FileSink | null = null;
   let output: Output | null = null;
-  const captions = linesForOutput(opts.lines, opts.cuts, opts.duration).sort((a, b) => a.start - b.start);
+  // The lines that are on screen somewhere in the output (the rest lie wholly inside cuts).
+  const captions = linesForOutput(opts.lines, opts.cuts, opts.duration).map((c) => c.line);
   try {
     // Worker contexts don't see the page's fonts: load the caption font here, before the first frame.
     if (captions.length) await loadCaptionFont();
@@ -125,12 +126,6 @@ export async function exportVideo(
 
     const report = throttle(onProgress);
     const pacer = new Pacer();
-    let capIdx = 0; // frames arrive in output-time order, so a cursor suffices
-    const captionAt = (outT: number) => {
-      while (capIdx < captions.length && captions[capIdx].end - EPS <= outT) capIdx++;
-      const c = captions[capIdx];
-      return c && c.start <= outT + EPS ? c.line : null;
-    };
 
     const videoLoop = async () => {
       const sink = new CanvasSink(videoTrack, { width: w, height: h, fit: "fill", poolSize: 2 });
@@ -143,7 +138,8 @@ export async function exportVideo(
           if (fe - fs <= EPS) continue;
           const outT = offset + fs - r.start;
           ctx.drawImage(frame.canvas, 0, 0, w, h);
-          drawCaption(ctx, w, h, captionAt(outT), opts.style, fs);
+          // Same rule as the preview: the line at this frame's source time.
+          drawCaption(ctx, w, h, captionAt(captions, fs), opts.style, fs);
           await videoSource.add(outT, fe - fs);
           pacer.set(outT + (fe - fs));
           if (total > 0) report(Math.min(0.999, (outT + fe - fs) / total));
