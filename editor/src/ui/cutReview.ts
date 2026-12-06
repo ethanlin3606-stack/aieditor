@@ -1,11 +1,12 @@
 // Cut review: loudness wave + timeline with draggable cut edges, live settings, summary and the cut list.
 import { outputDuration, reproposeCuts, setEdges, setState, type Cut, type CutState } from "../core/cuts";
 import type { Job } from "../core/queue";
-import { detectSilences } from "../core/silence";
+import { detectSilences, type SilenceAnalysis } from "../core/silence";
 import { fmtDur, fmtTime, h } from "./dom";
 import type { Player } from "./player";
 
-export type AnalysisData = { db: Float32Array; windowSec: number };
+/** Loudness with its noise floor computed once per analysis (see core/silence). */
+export type AnalysisData = SilenceAnalysis;
 
 export type ReviewHost = {
   /** Commit a changed job (saves and re-renders). */
@@ -46,6 +47,9 @@ export class CutReview {
   private readonly nextBtn: HTMLButtonElement;
   private readonly resize: ResizeObserver;
   private dragging = false;
+  /** Slider values not yet applied: input events are coalesced to one re-proposal per animation frame. */
+  private pendingSettings: Partial<Job["settings"]> | null = null;
+  private settingsFrame = 0;
 
   constructor(
     job: Job,
@@ -79,7 +83,7 @@ export class CutReview {
     this.list = h("ul", { class: "cut-list" });
     this.list.addEventListener("click", (e) => this.onListClick(e));
 
-    this.nextBtn = h("button", { type: "button", class: "primary", onclick: () => this.host.submit(this.job.key) }, "Next: captions →");
+    this.nextBtn = h("button", { type: "button", class: "primary", onclick: () => (this.flushSettings(), this.host.submit(this.job.key)) }, "Next: captions →");
     this.el = h(
       "div",
       { class: "review" },
@@ -123,6 +127,8 @@ export class CutReview {
   }
 
   destroy(): void {
+    cancelAnimationFrame(this.settingsFrame);
+    this.pendingSettings = null;
     this.resize.disconnect();
     this.player.onTime = null;
   }
@@ -158,17 +164,20 @@ export class CutReview {
   }
 
   private setCut(id: string, state: CutState): void {
+    this.flushSettings();
     this.commit(setState(this.job.cuts, id, state));
   }
 
   /** Approve all: only pending cuts change; declined ones stay declined. */
   private approveAllPending(): void {
+    this.flushSettings();
     const ids = this.job.cuts.filter((c) => c.state === "pending").map((c) => c.id);
     this.commit(ids.reduce((cuts, id) => setState(cuts, id, "approved"), this.job.cuts));
   }
 
   /** Decline all: every cut. */
   private declineAll(): void {
+    this.flushSettings();
     this.commit(this.job.cuts.reduce((cuts, c) => setState(cuts, c.id, "declined"), this.job.cuts));
   }
 
@@ -182,15 +191,31 @@ export class CutReview {
   }
 
   private changeSetting(key: keyof Job["settings"], value: number): void {
+    this.pendingSettings = { ...this.pendingSettings, [key]: value };
+    this.settingsFrame ||= requestAnimationFrame(() => this.applySettings());
+  }
+
+  /** Applies a pending slider change now, so a click right after a drag acts on the re-proposed cuts. */
+  private flushSettings(): void {
+    if (!this.settingsFrame) return;
+    cancelAnimationFrame(this.settingsFrame);
+    this.applySettings();
+  }
+
+  private applySettings(): void {
+    this.settingsFrame = 0;
+    const patch = this.pendingSettings;
+    this.pendingSettings = null;
     const job = this.job;
-    const settings = { ...job.settings, [key]: value };
     const a = this.host.analysis(job.key);
-    if (!a || job.duration === undefined) return;
-    const silences = detectSilences(a.db, a.windowSec, { minPause: settings.minPause, sensitivity: settings.sensitivity });
+    if (!patch || !a || job.duration === undefined) return;
+    const settings = { ...job.settings, ...patch };
+    const silences = detectSilences(a.db, a.windowSec, { minPause: settings.minPause, sensitivity: settings.sensitivity, floorDb: a.floorDb });
     this.host.update({ ...job, settings, cuts: reproposeCuts(job.cuts, silences, job.duration, settings.padding) });
   }
 
   private onListClick(e: Event): void {
+    this.flushSettings();
     const btn = (e.target as Element).closest<HTMLButtonElement>("button[data-act]");
     const row = (e.target as Element).closest<HTMLLIElement>(".cut-row");
     const id = row?.dataset.id;
@@ -297,6 +322,7 @@ export class CutReview {
 
   private bindHandle(handle: HTMLElement, id: string, isStart: boolean): void {
     handle.addEventListener("pointerdown", (e) => {
+      this.flushSettings();
       const cut = this.job.cuts.find((c) => c.id === id);
       const block = this.blocks.get(id);
       if (!cut || !block) return;

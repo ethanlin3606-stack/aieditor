@@ -3,7 +3,7 @@ import { checkLightCap, decideMode, type Caps, type Mode } from "../core/capabil
 import { groupWords } from "../core/captions";
 import { outputDuration, proposeCuts, reproposeCuts } from "../core/cuts";
 import { advance, jobKey, newJob, nextHeavy, type HeavyStep, type Job, type JobEvent } from "../core/queue";
-import { detectSilences } from "../core/silence";
+import { detectSilences, silenceAnalysis } from "../core/silence";
 import { transcribe } from "../asr/client";
 import { openInput } from "../media/analyze";
 import { detectCaps } from "../media/caps";
@@ -404,11 +404,12 @@ class App {
           this.rereads.delete(key);
           const cur = this.get(key);
           if (!cur) return;
-          this.analyses.set(key, { db: a.db, windowSec: a.windowSec });
+          const sa = silenceAnalysis(a.db, a.windowSec);
+          this.analyses.set(key, sa);
           if (cur.step !== "review-cuts") return this.render();
           // Use the job as it is now: the user may have decided more cuts while this ran.
           const s = cur.settings;
-          const silences = detectSilences(a.db, a.windowSec, { minPause: s.minPause, sensitivity: s.sensitivity });
+          const silences = detectSilences(a.db, a.windowSec, { minPause: s.minPause, sensitivity: s.sensitivity, floorDb: sa.floorDb });
           const cuts = reproposeCuts(cur.cuts, silences, a.duration, s.padding);
           this.commit({ ...cur, duration: a.duration, loudness: a.loudness, cuts });
         },
@@ -436,9 +437,10 @@ class App {
 
   private async runAnalysis({ job, file, signal, progress }: RunCtx): Promise<Partial<Job>> {
     const a = await analyze(file, progress, signal);
-    if (!signal.aborted) this.analyses.set(job.key, { db: a.db, windowSec: a.windowSec });
+    const sa = silenceAnalysis(a.db, a.windowSec);
+    if (!signal.aborted) this.analyses.set(job.key, sa);
     const s = job.settings;
-    const silences = detectSilences(a.db, a.windowSec, { minPause: s.minPause, sensitivity: s.sensitivity });
+    const silences = detectSilences(a.db, a.windowSec, { minPause: s.minPause, sensitivity: s.sensitivity, floorDb: sa.floorDb });
     // A re-analysis keeps the user's decisions; a first one proposes from scratch.
     const cuts = job.cuts.length
       ? reproposeCuts(job.cuts, silences, a.duration, s.padding)

@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { detectSilences, noiseFloorDb, rmsWindows } from "./silence";
+import { describe, expect, it, vi } from "vitest";
+import { detectSilences, noiseFloorDb, rmsWindows, silenceAnalysis } from "./silence";
 
 const SR = 16000;
 const WIN = 0.01;
@@ -107,5 +107,32 @@ describe("detectSilences", () => {
   it("empty input gives []", () => {
     expect(analyse(new Float32Array(0))).toEqual([]);
     expect(detectSilences(new Float32Array(0), WIN, { minPause: 0.5, sensitivity: 0.5 })).toEqual([]);
+  });
+});
+
+describe("silenceAnalysis (cached noise floor)", () => {
+  const db = Float32Array.from({ length: 5000 }, (_, i) => (i % 500 < 100 ? -70 : -20));
+
+  it("computes the noise floor once, however often silences are re-detected", () => {
+    const sort = vi.spyOn(Float32Array.prototype, "sort");
+    try {
+      const a = silenceAnalysis(db, WIN);
+      for (const minPause of [0.2, 0.5, 0.8, 1.0]) {
+        for (const sensitivity of [0, 0.5, 1]) detectSilences(a.db, a.windowSec, { minPause, sensitivity, floorDb: a.floorDb });
+      }
+      expect(sort).toHaveBeenCalledTimes(1);
+    } finally {
+      sort.mockRestore();
+    }
+  });
+
+  it("gives the same silences as computing the floor each time", () => {
+    const a = silenceAnalysis(db, WIN);
+    expect(a.floorDb).toBe(noiseFloorDb(db));
+    for (const sensitivity of [0, 0.5, 1]) {
+      expect(detectSilences(db, WIN, { minPause: 0.5, sensitivity, floorDb: a.floorDb })).toEqual(
+        detectSilences(db, WIN, { minPause: 0.5, sensitivity }),
+      );
+    }
   });
 });

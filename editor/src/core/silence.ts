@@ -26,15 +26,26 @@ export function noiseFloorDb(db: Float32Array): number {
   return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.1))];
 }
 
-/** Runs of windows quieter than the adaptive threshold lasting at least `minPause` seconds. */
+/** One analysis' loudness with its noise floor computed once (sorting every window is the slow part). */
+export type SilenceAnalysis = { db: Float32Array; windowSec: number; floorDb: number };
+
+export function silenceAnalysis(db: Float32Array, windowSec: number): SilenceAnalysis {
+  return { db, windowSec, floorDb: noiseFloorDb(db) };
+}
+
+/**
+ * Runs of windows quieter than the adaptive threshold lasting at least `minPause` seconds.
+ * Pass `floorDb` (from silenceAnalysis) to skip re-computing the noise floor.
+ */
 export function detectSilences(
   db: Float32Array,
   windowSec: number,
-  opts: { minPause: number; sensitivity?: number },
+  opts: { minPause: number; sensitivity?: number; floorDb?: number },
 ): Range[] {
   if (db.length === 0) return [];
   const sensitivity = opts.sensitivity ?? 0.5;
-  const threshold = Math.min(noiseFloorDb(db) + 6 + sensitivity * 18, MAX_THRESHOLD_DB);
+  const floor = opts.floorDb ?? noiseFloorDb(db);
+  const threshold = Math.min(floor + 6 + sensitivity * 18, MAX_THRESHOLD_DB);
   const ranges: Range[] = [];
   let runStart = -1;
   const close = (endIdx: number) => {
