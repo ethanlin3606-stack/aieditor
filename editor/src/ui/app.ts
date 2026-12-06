@@ -2,7 +2,18 @@
 import { checkLightCap, decideMode, type Caps, type Mode } from "../core/capabilities";
 import { groupWords } from "../core/captions";
 import { outputDuration, proposeCuts, reproposeCuts } from "../core/cuts";
-import { advance, jobKey, newJob, nextHeavy, nothingToExport, type HeavyStep, type Job, type JobEvent } from "../core/queue";
+import {
+  advance,
+  jobKey,
+  newJob,
+  nextHeavy,
+  nothingToExport,
+  rekey,
+  restoreCandidate,
+  type HeavyStep,
+  type Job,
+  type JobEvent,
+} from "../core/queue";
 import { detectSilences, silenceAnalysis } from "../core/silence";
 import { transcribe } from "../asr/client";
 import { openInput } from "../media/analyze";
@@ -193,7 +204,24 @@ class App {
     if (!this.urls.has(key)) this.urls.set(key, URL.createObjectURL(file));
   }
 
-  private async addFiles(all: File[]): Promise<void> {
+  /** "Restore your saved work for X?" (plain text: confirm() never renders HTML). */
+  private askRestore(job: Job): boolean {
+    return confirm(`Restore your saved work for “${job.name}”?\n\nThis file has the same name and size, but a different date.`);
+  }
+
+  /** Moves a waiting job's saved work to a re-picked file's key: saved under the new key, the old one deleted. */
+  private rekeyJob(old: Job, file: File): Job {
+    const job = rekey(old, file);
+    const i = this.jobs.findIndex((j) => j.key === old.key);
+    if (i >= 0) this.jobs[i] = job;
+    for (const m of [this.analyses, this.rereads, this.asr, this.exportReqs]) m.delete(old.key);
+    if (this.selected === old.key) this.selected = job.key;
+    saveJob(job, { revive: true });
+    deleteJob(old.key).catch((err) => this.banner(`Couldn't tidy up the old saved copy of “${old.name}”: ${errorText(err)}`));
+    return job;
+  }
+
+  private async addFiles(all: File[], opts: { offerRestore?: boolean } = {}): Promise<void> {
     const files = all.filter(isVideo);
     if (files.length < all.length) this.showFlash(`Skipped ${all.length - files.length} file(s) that aren't videos.`);
     let first: string | null = null;
@@ -204,7 +232,11 @@ class App {
         if (d !== null) this.fileDur.set(key, d);
       }
       this.attach(file);
-      const existing = this.get(key);
+      let existing = this.get(key);
+      if (!existing && opts.offerRestore !== false) {
+        const cand = restoreCandidate(this.jobs, file);
+        if (cand && this.askRestore(cand)) existing = this.rekeyJob(cand, file);
+      }
       if (existing) {
         if (existing.needsFile) {
           // Restored mid-review: re-read the audio (queued as heavy work) so the settings sliders work again.
@@ -224,9 +256,14 @@ class App {
 
   private reAdd(job: Job, file: File, error: HTMLElement): void {
     if (jobKey(file) !== job.key) {
-      error.textContent = `That isn't the same file. Pick “${job.name}” as it was when you added it (same name, size and date).`;
-      error.hidden = false;
-      return;
+      if (!job.needsFile || file.name !== job.name || file.size !== job.size) {
+        error.textContent = `That isn't the same file. Pick “${job.name}” as it was when you added it (same name and size).`;
+        error.hidden = false;
+        return;
+      }
+      // Same name and size, new date (phone pickers do this): ask; on no, it becomes a new job.
+      if (!this.askRestore(job)) return void this.addFiles([file], { offerRestore: false });
+      this.rekeyJob(job, file);
     }
     void this.addFiles([file]);
   }

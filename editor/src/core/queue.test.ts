@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { advance, jobKey, newJob, nextHeavy, nothingToExport, type Job } from "./queue";
+import { advance, jobKey, newJob, nextHeavy, nothingToExport, rekey, restoreCandidate, type Job } from "./queue";
 
 const f = (name: string, size = 100) => ({ name, size, lastModified: 1 });
 const mk = (n: string) => newJob(f(n));
@@ -173,5 +173,32 @@ describe("no audio / nothing left to export", () => {
     expect(j.hasAudio).toBe(false);
     expect(() => advance(j, { type: "submitCuts" })).toThrow(/submitCuts/);
     expect(advance(j, { type: "skipCaptions" }).pendingHeavy).toBe("exporting");
+  });
+});
+
+describe("restoreCandidate (phone pickers rewrite lastModified)", () => {
+  const waiting = (name: string, size: number, lastModified: number): Job => ({ ...newJob({ name, size, lastModified }), needsFile: true });
+  const picked = { name: "clip.mp4", size: 500, lastModified: 999 };
+
+  it("offers the one waiting job with the same name and size", () => {
+    const j = waiting("clip.mp4", 500, 1);
+    expect(restoreCandidate([mk("other"), j], picked)).toBe(j);
+  });
+  it("offers nothing when the exact key exists (that is a plain re-add)", () => {
+    expect(restoreCandidate([waiting("clip.mp4", 500, 999), waiting("clip.mp4", 500, 1)], picked)).toBeNull();
+  });
+  it("offers nothing for a different size or name, or a job that isn't waiting for its file", () => {
+    expect(restoreCandidate([waiting("clip.mp4", 501, 1)], picked)).toBeNull();
+    expect(restoreCandidate([waiting("Clip.mp4", 500, 1)], picked)).toBeNull();
+    expect(restoreCandidate([{ ...waiting("clip.mp4", 500, 1), needsFile: false }], picked)).toBeNull();
+  });
+  it("offers nothing when two waiting jobs match (ambiguous)", () => {
+    expect(restoreCandidate([waiting("clip.mp4", 500, 1), waiting("clip.mp4", 500, 2)], picked)).toBeNull();
+  });
+  it("rekey moves the saved work to the new file's key", () => {
+    const j = waiting("clip.mp4", 500, 1);
+    const r = rekey(j, picked);
+    expect(r.key).toBe(jobKey(picked));
+    expect({ ...r, key: j.key }).toEqual(j);
   });
 });

@@ -59,6 +59,23 @@ type FileId = { name: string; size: number; lastModified: number };
 
 export const jobKey = (f: FileId): string => `${f.name}|${f.size}|${f.lastModified}`;
 
+/**
+ * A re-added file with no exactly matching saved job: the one job still waiting for its file
+ * (needsFile) with the same name and size, or null (none, or more than one). Phone pickers often give
+ * a file a new lastModified on every pick, so the exact key never matches there. The caller asks the
+ * user before reusing it, so a different file with the same name and size never inherits work silently.
+ */
+export function restoreCandidate(jobs: Job[], f: FileId): Job | null {
+  if (jobs.some((j) => j.key === jobKey(f))) return null;
+  const same = jobs.filter((j) => j.needsFile && j.name === f.name && j.size === f.size);
+  return same.length === 1 ? same[0] : null;
+}
+
+/** The job's saved work under the new file's key. */
+export function rekey(job: Job, f: FileId): Job {
+  return { ...job, key: jobKey(f) };
+}
+
 export function newJob(f: FileId): Job {
   return {
     key: jobKey(f),

@@ -144,3 +144,33 @@ test("when everything is cut, Next and Skip are disabled with the reason", async
   await expect(page.getByRole("button", { name: /Next: captions/ })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Skip captions → Export" })).toBeDisabled();
 });
+
+test("re-adding a file whose date changed (phone pickers) asks, then restores its saved work", async ({ page }) => {
+  const { readFileSync } = await import("node:fs");
+  const payload = () => ({ name: "gaps.mp4", mimeType: "video/mp4", buffer: readFileSync(GAPS) }); // lastModified = now
+  const dialogs: string[] = [];
+  page.on("dialog", (d) => (dialogs.push(d.message()), void d.accept()));
+  await open(page);
+  await page.locator("#add-input").setInputFiles(payload());
+  await expect(cutRows(page)).toHaveCount(2, { timeout: 60_000 });
+  await cutRows(page).nth(0).getByRole("button", { name: "Approve" }).click();
+  await cutRows(page).nth(1).getByRole("button", { name: "Decline" }).click();
+  await page.waitForTimeout(1000); // autosave debounce
+  await page.reload();
+  await expect(queueItem(page, "gaps.mp4")).toContainText("Re-add the file");
+
+  await page.waitForTimeout(20); // a different lastModified for the second pick
+  await page.getByLabel("Re-add gaps.mp4").setInputFiles(payload());
+  await expect(cutRows(page)).toHaveCount(2);
+  expect(dialogs).toHaveLength(1);
+  expect(dialogs[0]).toContain("Restore your saved work for “gaps.mp4”?");
+  await expect(cutRows(page).nth(0)).toHaveAttribute("data-state", "approved");
+  await expect(cutRows(page).nth(1)).toHaveAttribute("data-state", "declined");
+  await expect(page.locator(".queue-item")).toHaveCount(1);
+
+  // Saved under the new key only: after another reload there is still exactly one job, with its decisions.
+  await page.waitForTimeout(1000);
+  await page.reload();
+  await expect(page.locator(".queue-item")).toHaveCount(1);
+  await expect(queueItem(page, "gaps.mp4")).toContainText("Re-add the file");
+});
