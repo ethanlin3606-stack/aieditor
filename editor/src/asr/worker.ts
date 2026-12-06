@@ -3,7 +3,7 @@
 import { pipeline, type ProgressInfo } from "@huggingface/transformers";
 import type { Word } from "../core/captions";
 import { openInput, pcm16k } from "../media/analyze";
-import { mergeWindows, OVERLAP_SEC, WINDOW_SEC, windowOffsets } from "./merge";
+import { isSilentWindow, mergeWindows, OVERLAP_SEC, WINDOW_SEC, windowOffsets } from "./merge";
 import type { AsrRequest, AsrResponse } from "./protocol";
 
 const post = (m: AsrResponse) => (self as unknown as Worker).postMessage(m);
@@ -36,12 +36,20 @@ async function run(req: AsrRequest): Promise<Word[]> {
     input.dispose();
   }
   // webgpu: fp32 encoder + q4 decoder; wasm: q8 everywhere.
-  const dtype = req.device === "webgpu" ? { encoder_model: "fp32", decoder_model_merged: "q4" } : "q8";
-  const asr = await pipeline("automatic-speech-recognition", req.modelId, {
-    device: req.device,
-    dtype: dtype as never,
-    progress_callback: downloadReporter(),
-  });
+  const load = (device: "webgpu" | "wasm") =>
+    pipeline("automatic-speech-recognition", req.modelId, {
+      device,
+      dtype: (device === "webgpu" ? { encoder_model: "fp32", decoder_model_merged: "q4" } : "q8") as never,
+      progress_callback: downloadReporter(),
+    });
+  let asr;
+  try {
+    asr = await load(req.device);
+  } catch (err) {
+    if (req.device !== "webgpu") throw err;
+    post({ type: "info", message: `WebGPU failed (${(err as Error)?.message ?? err}); falling back to wasm.` });
+    asr = await load("wasm");
+  }
   post({ type: "progress", phase: "download", value: 1 });
 
   const offsets = windowOffsets(duration);
@@ -51,7 +59,7 @@ async function run(req: AsrRequest): Promise<Word[]> {
     const offset = offsets[i];
     const pcm = await pcm16k(req.file, offset, Math.min(offset + WINDOW_SEC, duration));
     let words: Word[] = [];
-    if (pcm.length > 0) {
+    if (!isSilentWindow(pcm)) {
       const out = await asr(pcm, { return_timestamps: "word" });
       const chunks = ((Array.isArray(out) ? out[0] : out).chunks ?? []) as Chunk[];
       words = chunks.map((c) => ({

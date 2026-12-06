@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mergeWindows, windowOffsets } from "./merge";
+import { isSilentWindow, mergeWindows, windowOffsets } from "./merge";
 
 const w = (text: string, start: number, end = start + 0.3) => ({ text, start, end });
 
@@ -54,5 +54,21 @@ describe("windowOffsets", () => {
     expect(windowOffsets(30.5)).toEqual([0, 29]); // 0.5 s of new audio past 30 s
     expect(windowOffsets(59)).toEqual([0, 29]); // second window ends at 59: nothing left for a third
     expect(windowOffsets(100)).toEqual([0, 29, 58, 87]);
+  });
+});
+
+describe("isSilentWindow", () => {
+  // A sine of amplitude a has RMS a/sqrt(2); pick a so the RMS is exactly `db` dBFS.
+  const tone = (db: number) => {
+    const a = Math.SQRT2 * 10 ** (db / 20);
+    return Float32Array.from({ length: 16000 }, (_, i) => a * Math.sin((2 * Math.PI * 440 * i) / 16000));
+  };
+  it("treats zeros and empty input as silent", () => {
+    expect(isSilentWindow(new Float32Array(16000))).toBe(true);
+    expect(isSilentWindow(new Float32Array(0))).toBe(true);
+  });
+  it("is silent for a -60 dB tone, not for a -20 dB tone", () => {
+    expect(isSilentWindow(tone(-60))).toBe(true);
+    expect(isSilentWindow(tone(-20))).toBe(false);
   });
 });

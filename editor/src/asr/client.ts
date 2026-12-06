@@ -36,6 +36,7 @@ export function transcribe(
     worker.addEventListener("message", (e: MessageEvent<AsrResponse>) => {
       const msg = e.data;
       if (msg.type === "progress") onProgress({ phase: msg.phase, value: msg.value });
+      else if (msg.type === "info") console.info(`[asr] ${msg.message}`);
       else if (msg.type === "done") (finish(), resolve(msg.words));
       else {
         finish();

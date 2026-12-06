@@ -31,3 +31,12 @@ export function windowOffsets(duration: number, windowSec = WINDOW_SEC, overlap 
   for (let o = step; o + overlap < duration; o += step) out.push(o);
   return out;
 }
+
+/** True when the window's RMS level is below `thresholdDb` dBFS (or it is empty): not worth sending to Whisper, which hallucinates on silence. */
+export function isSilentWindow(pcm: Float32Array, thresholdDb = -50): boolean {
+  if (pcm.length === 0) return true;
+  let sum = 0;
+  for (const v of pcm) sum += v * v;
+  const rms = Math.sqrt(sum / pcm.length);
+  return rms === 0 || 20 * Math.log10(rms) < thresholdDb;
+}

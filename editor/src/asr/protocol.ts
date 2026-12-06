@@ -9,5 +9,6 @@ export type AsrRequest = {
 
 export type AsrResponse =
   | { type: "progress"; phase: "download" | "transcribe"; value: number }
+  | { type: "info"; message: string }
   | { type: "done"; words: Word[] }
   | { type: "error"; name: string; message: string };
