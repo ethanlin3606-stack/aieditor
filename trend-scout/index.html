@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trend Scout</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a sharp, fast creator tool — confident, no fluff.
+   IDEA: a forecast desk: signals come in, predictions go out with a stage track.
+   PICTURE: the scan form itself on load; on results, each forecast's early→peaking track.
+   COLOUR and TYPE: ink + white, signal coral dominant accent, teal support; Archivo 800 + Archivo.
+   LAYOUT: one column up to 1100px, two drop zones side by side, cards stack on phones. */
+:root{color-scheme:light dark;
+ --bg:light-dark(#ffffff,#121117);--ink:light-dark(#15131a,#f3f1f6);--mute:light-dark(#5d5966,#a9a4b3);
+ --line:light-dark(#e4e1e8,#2c2934);--card:light-dark(#f7f6f9,#1b1a22);
+ --hot:#ff4d2e;--hotink:light-dark(#c8321a,#ff7a60);--teal:light-dark(#0d7f81,#3cc3c5);--soft:light-dark(#fff0ec,#2a1914)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Archivo,system-ui,sans-serif;overflow-x:clip}
+.wrap{max-width:1100px;margin:0 auto;padding:clamp(20px,4vw,44px) max(4vw,16px) 64px}
+header{display:flex;flex-wrap:wrap;align-items:end;justify-content:space-between;gap:12px 24px;margin-bottom:22px}
+h1{font-weight:800;font-size:clamp(32px,5vw,48px);line-height:1.05;margin:0;letter-spacing:-.02em}
+h1 b{color:var(--hot)}
+.sub{color:var(--mute);margin:6px 0 0;max-width:60ch}
+nav{display:flex;gap:4px;background:var(--card);border-radius:12px;padding:4px}
+nav a{padding:10px 16px;border-radius:9px;color:var(--mute);text-decoration:none;font-weight:600;min-height:44px;display:flex;align-items:center}
+nav a[aria-current=page]{background:var(--bg);color:var(--ink);box-shadow:0 1px 3px #0002}
+h2{font-size:22px;margin:0 0 12px;font-weight:800}
+.banner{background:var(--soft);border-left:4px solid var(--hot);padding:12px 16px;border-radius:8px;margin:0 0 18px}
+.banner:empty{display:none}
+.zones{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.zone{border:2px dashed var(--line);border-radius:16px;padding:18px;background:var(--card);transition:border-color .15s}
+.zone.over{border-color:var(--hot)}
+.zone h3{margin:0;font-size:18px;display:flex;gap:10px;align-items:center}
+.dot{width:12px;height:12px;border-radius:50%;flex:none}
+.zone p{margin:4px 0 12px;color:var(--mute);font-size:14px}
+.pick{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:96px;border-radius:12px;background:var(--bg);border:1px solid var(--line);cursor:pointer;text-align:center;padding:12px;font-weight:600}
+.pick small{color:var(--mute);font-weight:400}
+.pick:focus-within{outline:3px solid var(--hot);outline-offset:2px}
+.pick input{position:absolute;opacity:0;width:1px;height:1px}
+.thumbs{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.thumbs:empty{display:none}
+.thumb{position:relative;width:72px;height:72px;border-radius:8px;overflow:hidden;border:1px solid var(--line)}
+.thumb img{width:100%;height:100%;object-fit:cover}
+.thumb button{position:absolute;top:2px;right:2px;width:24px;height:24px;border-radius:50%;border:0;background:#000b;color:#fff;cursor:pointer;font-size:14px;line-height:1}
+textarea,input[type=text]{width:100%;font:16px/1.4 inherit;font-family:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+textarea{min-height:84px;resize:vertical}
+textarea:focus,input:focus,button:focus-visible,a:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+.row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:16px 0}
+label.f{display:block;font-weight:600;font-size:14px;margin-bottom:6px}
+.go{display:flex;flex-wrap:wrap;align-items:center;gap:14px}
+.btn{font:600 16px Archivo,system-ui,sans-serif;min-height:48px;padding:0 24px;border-radius:12px;border:0;background:var(--hot);color:#fff;cursor:pointer}
+.btn[disabled]{opacity:.5;cursor:progress}
+.btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+.btn.sm{min-height:40px;padding:0 14px;font-size:14px}
+.status{color:var(--mute);font-weight:600}
+.status.err{color:var(--hotink)}
+.cards{display:grid;gap:16px}
+.card{background:var(--card);border-radius:16px;padding:clamp(16px,3vw,24px);border:1px solid var(--line)}
+.card h3{font-size:clamp(20px,3vw,26px);line-height:1.15;margin:0 0 8px;font-weight:800;text-wrap:balance}
+.meta{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 14px}
+.chip{display:inline-flex;align-items:center;min-height:28px;padding:2px 10px;border-radius:999px;font-size:13px;font-weight:600;background:var(--bg);border:1px solid var(--line);white-space:nowrap}
+.chip.hot{background:var(--hot);color:#fff;border-color:var(--hot)}
+.chip.teal{color:var(--teal);border-color:currentColor}
+.track{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin:0 0 14px;max-width:420px}
+.track span{height:8px;border-radius:4px;background:var(--line)}
+.track span.on{background:var(--hot)}
+.track span.past{background:color-mix(in srgb,var(--hot) 40%,var(--line))}
+.tracklbl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));max-width:420px;font-size:13px;color:var(--mute);margin:-10px 0 14px}
+.why{margin:0 0 14px;max-width:70ch}
+.lbl{font-size:13px;font-weight:600;color:var(--mute);margin:0 0 6px}
+.ideas{display:grid;gap:10px;margin:0;padding:0;list-style:none}
+.ideas li{background:var(--bg);border-radius:12px;padding:12px 14px;border:1px solid var(--line)}
+.hook{font-weight:700;font-size:17px;margin:0 0 4px}
+.fmt{color:var(--teal);font-weight:600;font-size:14px;margin:0 0 6px}
+.kw{display:flex;flex-wrap:wrap;gap:6px}
+.kw span{font-size:13px;color:var(--mute)}
+.verdict{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap;align-items:center}
+.verdict button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.extra{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:24px}
+.extra ul{margin:0;padding-left:18px}
+.extra li{margin-bottom:6px}
+.empty{color:var(--mute);padding:28px;text-align:center;border:2px dashed var(--line);border-radius:16px}
+.hist{display:grid;gap:10px}
+.hrow{display:flex;flex-wrap:wrap;gap:8px 16px;justify-content:space-between;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 16px}
+.hrow b{display:block}
+.hrow small{color:var(--mute)}
+.stat{display:flex;flex-wrap:wrap;gap:24px;margin:0 0 18px}
+.stat div{font-size:13px;color:var(--mute)}
+.stat strong{display:block;font-size:30px;color:var(--ink);font-weight:800;line-height:1.1}
+[hidden]{display:none!important}
+@media(max-width:600px){.zones,.row,.extra{grid-template-columns:minmax(0,1fr)}header{align-items:start}nav{width:100%}nav a{flex:1;justify-content:center;padding:10px 8px}}
+@media(prefers-reduced-motion:no-preference){.card{animation:in .35s ease both}@keyframes in{from{opacity:0;transform:translateY(8px)}}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+ <div>
+  <h1>Trend <b>Scout</b></h1>
+  <p class="sub">Drop in what's rising on TikTok search and Google. Get the next trend, connected from several signals, with videos you can film this week.</p>
+ </div>
+ <nav aria-label="Sections">
+  <a href="#scan" data-v="scan">New scan</a>
+  <a href="#results" data-v="results">Results</a>
+  <a href="#history" data-v="history">History</a>
+ </nav>
+</header>
+
+<div id="banner" class="banner" role="status"></div>
+
+<section id="v-scan">
+ <div class="zones">
+  <div class="zone" data-src="tiktok">
+   <h3><span class="dot" style="background:var(--hot)"></span>TikTok Search Insights</h3>
+   <p>Screenshots of Suggested, Content gap or Popular. Content gap topics are the strongest early signal.</p>
+   <label class="pick"><input type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple>Add screenshots<small>or drop them here</small></label>
+   <div class="thumbs"></div>
+   <label class="f" for="t-tiktok">Or paste text</label>
+   <textarea id="t-tiktok" placeholder="One search term per line, with its label if shown"></textarea>
+  </div>
+  <div class="zone" data-src="google">
+   <h3><span class="dot" style="background:var(--teal)"></span>Google Trends</h3>
+   <p>Screenshots of Trending now or Explore, with the search volume and % rise visible.</p>
+   <label class="pick"><input type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple>Add screenshots<small>or drop them here</small></label>
+   <div class="thumbs"></div>
+   <label class="f" for="t-google">Or paste text</label>
+   <textarea id="t-google" placeholder="One trend per line, e.g. labubu  200K+  +1,000%"></textarea>
+  </div>
+ </div>
+ <div class="row">
+  <div><label class="f" for="niche">Your niche (optional)</label><input type="text" id="niche" placeholder="e.g. budget beauty, gaming, cooking"></div>
+  <div><label class="f" for="region">Region (optional)</label><input type="text" id="region" placeholder="e.g. US"></div>
+ </div>
+ <div class="go">
+  <button class="btn" id="run" type="button">Find the next trend</button>
+  <span class="status" id="status" role="status" aria-live="polite"></span>
+ </div>
+</section>
+
+<section id="v-results" hidden>
+ <div id="res"></div>
+</section>
+
+<section id="v-history" hidden>
+ <div class="stat" id="acc"></div>
+ <div class="go" style="margin-bottom:16px">
+  <button class="btn ghost sm" id="copy" type="button">Copy all data (JSON)</button>
+  <span class="status" id="copied" role="status"></span>
+ </div>
+ <textarea id="exportbox" readonly hidden aria-label="Exported data" style="min-height:160px;margin-bottom:16px;font:13px/1.4 ui-monospace,monospace"></textarea>
+ <div class="hist" id="hist"></div>
+</section>
+</div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
