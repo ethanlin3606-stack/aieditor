@@ -68,3 +68,22 @@ test("parseLooseJSON handles fences and prose", () => {
   assert.equal(parseLooseJSON("no json here"), null);
   assert.equal(parseLooseJSON(""), null);
 });
+
+import { readTopics } from "../logic.js";
+test("validatePredictions drops signals not in the input topics", () => {
+  const topics = [{ term: "Labubu", source: "tiktok" }, { term: "matcha latte", source: "google" }];
+  const r = validatePredictions({ predictions: [
+    pred(1, { signals: ["AI content", "GRWM"] }),
+    pred(2, { signals: ["#labubu", "matcha latte", "made up"] }),
+    pred(3, { signals: ["labubu dolls", "matcha"] }),
+  ] }, topics);
+  assert.deepEqual(r.predictions.map((p) => p.name), ["P2", "P3"]);
+  assert.deepEqual(r.predictions[0].signals, ["#labubu", "matcha latte"]);
+});
+
+test("readTopics tells unreadable replies from empty ones", () => {
+  assert.deepEqual(readTopics({ topics: [] }), { readable: true, topics: [] });
+  assert.equal(readTopics({ items: [{ term: "a", source: "google" }] }).readable, false);
+  assert.equal(readTopics(null).readable, false);
+  assert.equal(readTopics([{ term: "a", source: "google" }]).topics.length, 1);
+});

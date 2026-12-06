@@ -105,10 +105,13 @@ const newId = () => "p" + Date.now().toString(36) + (_n++).toString(36) + Math.r
 export function validatePredictions(raw, topics = []) {
   if (!raw || typeof raw !== "object" || !Array.isArray(raw.predictions)) throw new Error("bad_shape");
   const arr = (v) => (Array.isArray(v) ? v : []);
+  // A signal counts only if it matches an input topic (exact, or one contains the other).
+  const keys = (topics || []).map((t) => normKey(t.term)).filter(Boolean);
+  const grounded = (sig) => { const k = normKey(sig); return !!k && keys.some((t) => t === k || t.includes(k) || k.includes(t)); };
   const predictions = [];
   for (const p of raw.predictions) {
     if (!p || typeof p !== "object") continue;
-    const signals = arr(p.signals).map(str).filter(Boolean);
+    const signals = arr(p.signals).map(str).filter((sig) => sig && (!keys.length || grounded(sig)));
     const ideas = arr(p.ideas)
       .filter((i) => i && typeof i === "object" && (str(i.hook) || str(i.format)))
       .slice(0, MAX_IDEAS)
@@ -165,4 +168,9 @@ export function parseLooseJSON(text) {
     if (v !== undefined) return v;
   }
   return null;
+}
+
+export function readTopics(raw) {
+  const readable = Array.isArray(raw) || Array.isArray(raw?.topics);
+  return { readable, topics: readable ? validateTopics(raw) : [] };
 }

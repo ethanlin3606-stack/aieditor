@@ -1,4 +1,4 @@
-import { normKey, validateTopics, momentum, buildExtractPrompt, buildPredictPrompt, validatePredictions, accuracy, parseLooseJSON, STAGES } from "./logic.js";
+import { normKey, readTopics, momentum, buildExtractPrompt, buildPredictPrompt, validatePredictions, accuracy, parseLooseJSON, STAGES } from "./logic.js";
 import { openStore } from "./store.js";
 
 const MAX_IMAGES = 8;
@@ -85,9 +85,11 @@ async function runScan() {
     status("Reading your trend data…");
     const extractOpts = { modelTier: "default" };
     if (images.length) extractOpts.images = images.map((f) => f.file);
-    let raw = await askJSON(buildExtractPrompt({ texts, imageCount: images.length, imageSources }), extractOpts);
-    if (raw == null) raw = await askJSON(buildExtractPrompt({ texts, imageCount: images.length, imageSources }), extractOpts);
-    const topics = validateTopics(raw);
+    const extractPrompt = buildExtractPrompt({ texts, imageCount: images.length, imageSources });
+    let read = readTopics(await askJSON(extractPrompt, extractOpts));
+    if (!read.readable) read = readTopics(await askJSON(extractPrompt, extractOpts));
+    if (!read.readable) { status("Claude's reading of your screenshots couldn't be understood. Try the scan again.", true); return; }
+    const topics = read.topics;
     if (!topics.length) { status("No trend data found in these screenshots or text. Check they show Search Insights or Google Trends terms.", true); return; }
 
     status(`Found ${topics.length} rising topics. Connecting signals…`);
@@ -196,8 +198,12 @@ function renderHistory() {
 }
 
 $("#copy").addEventListener("click", async () => {
-  try { await navigator.clipboard.writeText(await state.store.exportJSON()); $("#copied").textContent = "Copied."; }
-  catch { $("#copied").textContent = "Copy was blocked by the browser."; }
+  let json = "";
+  try { json = await state.store.exportJSON(); } catch { $("#copied").textContent = "Couldn't read your history right now."; return; }
+  try { await navigator.clipboard.writeText(json); $("#copied").textContent = "Copied."; return; } catch { /* clipboard blocked: show it instead */ }
+  const box = $("#exportbox");
+  box.hidden = false; box.value = json; box.focus(); box.select();
+  $("#copied").textContent = "Copying is blocked here — the data is selected below. Press Ctrl+C (or ⌘C) to copy it.";
 });
 
 // ---------- start ----------
