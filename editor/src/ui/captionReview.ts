@@ -1,10 +1,10 @@
 // Caption review: speech-model / transcription progress, then the caption lines (edit, split, merge,
 // nudge), the style picker and the export / skip actions. The preview is the shared Player.
 import { canMerge, captionAt, editText, mergeWithNext, nudge, splitLine, type CaptionLine } from "../core/captions";
-import { outputDuration } from "../core/cuts";
-import type { CaptionStyle, Job } from "../core/queue";
+import { nothingToExport, type CaptionStyle, type Job } from "../core/queue";
 import type { AsrProgress } from "../asr/client";
 import { loadCaptionFont } from "./captionFont";
+import { ALL_CUT } from "./cutReview";
 import { fmtTime, h } from "./dom";
 import type { Player } from "./player";
 
@@ -80,6 +80,8 @@ export class CaptionReview {
   private readonly capNote: HTMLElement;
   private readonly exportBtn: HTMLButtonElement;
   private readonly backBtn: HTMLButtonElement;
+  private readonly skipBtn: HTMLButtonElement;
+  private readonly emptyNote: HTMLElement;
   private sought = false;
 
   constructor(
@@ -132,6 +134,8 @@ export class CaptionReview {
     this.capNote = h("div", { class: "notice warn", hidden: true });
     this.exportBtn = h("button", { type: "button", class: "primary", onclick: () => this.host.exportJob(this.job.key, true) }, "Export with captions →");
     this.backBtn = h("button", { type: "button", class: "ghost", onclick: () => this.host.backToCuts(this.job.key) }, "← Back to cuts");
+    this.skipBtn = h("button", { type: "button", class: "ghost", onclick: () => this.host.exportJob(this.job.key, false) }, "Skip captions");
+    this.emptyNote = h("div", { class: "notice warn", hidden: true, "aria-live": "polite" }, ALL_CUT);
     this.el = h(
       "div",
       { class: "caption-review" },
@@ -139,11 +143,12 @@ export class CaptionReview {
       style,
       this.linesSection,
       this.capNote,
+      this.emptyNote,
       h(
         "div",
         { class: "actions" },
         this.backBtn,
-        h("button", { type: "button", class: "ghost", onclick: () => this.host.exportJob(this.job.key, false) }, "Skip captions"),
+        this.skipBtn,
         h("span", { class: "spacer" }),
         this.exportBtn,
       ),
@@ -199,8 +204,10 @@ export class CaptionReview {
     const cap = this.host.capMessage(job);
     this.capNote.hidden = !cap;
     this.capNote.textContent = cap ?? "";
-    const empty = job.duration !== undefined && outputDuration(job.cuts, job.duration) <= 0;
+    const empty = nothingToExport(job);
+    this.emptyNote.hidden = !empty;
     this.exportBtn.disabled = transcribing || !!cap || empty || !lines.length;
+    this.skipBtn.disabled = !!cap || empty;
     this.backBtn.hidden = job.step !== "review-captions";
     this.markActive(this.player.time);
   }

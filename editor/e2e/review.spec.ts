@@ -121,3 +121,26 @@ test("light mode: an early cap warning on add, analysis still runs, Next is gate
   await expect(page.locator(".editor")).toContainText("at most 15 minutes");
   await expect(page.getByRole("button", { name: /Next: captions/ })).toBeDisabled();
 });
+
+test("when everything is cut, Next and Skip are disabled with the reason", async ({ page }) => {
+  await open(page);
+  await page.locator("#add-input").setInputFiles(GAPS);
+  await expect(cutRows(page)).toHaveCount(2, { timeout: 60_000 });
+  await page.getByRole("button", { name: "Approve all" }).click();
+  const drag = async (handle: string, toX: number) => {
+    const box = (await page.locator(handle).first().boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(toX, box.y + box.height / 2, { steps: 5 });
+    await page.mouse.up();
+  };
+  const tl = (await page.locator(".timeline").boundingBox())!;
+  // Stretch the first cut over the whole video (it absorbs the second).
+  await drag(".cut-block >> nth=0 >> .handle.end", tl.x + tl.width + 20);
+  await expect(cutRows(page)).toHaveCount(1);
+  await drag(".cut-block >> nth=0 >> .handle.start", tl.x - 20);
+  await expect(page.locator(".summary")).toContainText("→ 0.0 s");
+  await expect(page.locator(".editor")).toContainText("Everything is cut, so there is nothing to export.");
+  await expect(page.getByRole("button", { name: /Next: captions/ })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Skip captions → Export" })).toBeDisabled();
+});

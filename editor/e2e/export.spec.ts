@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 const FIXTURES = join(fileURLToPath(new URL(".", import.meta.url)), "fixtures");
 const GAPS = join(FIXTURES, "gaps.mp4");
 const LONG = join(FIXTURES, "long40.mp4");
+const NOAUDIO = join(FIXTURES, "noaudio.mp4");
 const FRAME = 1 / 30; // gaps.mp4 is 30 fps
 const CODEC_NAMES: Record<string, string> = { avc: "h264", vp9: "vp9", aac: "aac", opus: "opus" };
 
@@ -189,6 +190,50 @@ test.describe("desktop", () => {
     await expect(captionInputs(page)).toHaveCount(4);
     expect(await captionInputs(page).evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value))).toEqual(["ONE", "two", "three", "four"]);
     expect(await page.evaluate(() => (globalThis as unknown as { __asrCalls: number }).__asrCalls)).toBe(1);
+  });
+
+  test("a video without sound says so, skips captions (no model) and exports", async ({ page, context }) => {
+    const requests: string[] = [];
+    context.on("request", (r) => requests.push(r.url()));
+    await page.addInitScript(() => {
+      const g = globalThis as unknown as { __asrCalls: number; __FORCE_BUFFER_EXPORT__: boolean };
+      g.__asrCalls = 0;
+      g.__FORCE_BUFFER_EXPORT__ = true;
+      Object.defineProperty(globalThis, "__FAKE_ASR__", { configurable: true, get: () => (g.__asrCalls++, []) });
+    });
+    await open(page);
+    const mode = await appMode(page);
+    await page.locator("#add-input").setInputFiles(NOAUDIO);
+    await expect(queueItem(page, "noaudio.mp4")).toHaveAttribute("data-step", "review-cuts", { timeout: 60_000 });
+    await expect(page.locator(".editor")).toContainText("This video has no sound, so there are no pauses to cut and nothing to caption.");
+    await expect(page.getByRole("button", { name: /Next: captions/ })).toBeHidden();
+    await page.getByRole("button", { name: "Export →" }).click();
+    await expect(queueItem(page, "noaudio.mp4")).toHaveAttribute("data-step", "done", { timeout: 60_000 });
+    const link = page.getByRole("link", { name: /Download noaudio-cut\./ });
+    const [download] = await Promise.all([page.waitForEvent("download"), link.click()]);
+    const info = probe(readFileSync(await download.path()), mode.container);
+    expect(info.streams.map((s) => s.codec_type)).toEqual(["video"]);
+    expect(Math.abs(Number(info.format.duration) - 3)).toBeLessThanOrEqual(FRAME);
+    expect(await page.evaluate(() => (globalThis as unknown as { __asrCalls: number }).__asrCalls)).toBe(0);
+    expect(requests.filter((u) => !u.startsWith(new URL(page.url()).origin) && !u.startsWith("blob:"))).toEqual([]);
+  });
+
+  test("Skip captions → Export straight from cut review", async ({ page }) => {
+    await injectWords(page);
+    await page.addInitScript(() => {
+      (globalThis as { __FORCE_BUFFER_EXPORT__?: boolean }).__FORCE_BUFFER_EXPORT__ = true;
+    });
+    await open(page);
+    const mode = await appMode(page);
+    await page.locator("#add-input").setInputFiles(GAPS);
+    await expect(cutRows(page)).toHaveCount(2, { timeout: 60_000 });
+    await page.getByLabel("Padding").fill("0");
+    await page.getByRole("button", { name: "Approve all" }).click();
+    await page.getByRole("button", { name: "Skip captions → Export" }).click();
+    await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "done", { timeout: 60_000 });
+    const kept = await keptTime(page);
+    const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("link", { name: /Download gaps-cut\./ }).click()]);
+    expectOutput(readFileSync(await download.path()), mode, kept);
   });
 
   test("full mode: Export asks for a file and streams into it; a cancelled export leaves no file", async ({ page }) => {

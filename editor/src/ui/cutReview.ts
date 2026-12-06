@@ -1,6 +1,6 @@
 // Cut review: loudness wave + timeline with draggable cut edges, live settings, summary and the cut list.
 import { outputDuration, reproposeCuts, setEdges, setState, type Cut, type CutState } from "../core/cuts";
-import type { Job } from "../core/queue";
+import { nothingToExport, type Job } from "../core/queue";
 import { detectSilences, type SilenceAnalysis } from "../core/silence";
 import { fmtDur, fmtTime, h } from "./dom";
 import type { Player } from "./player";
@@ -18,7 +18,12 @@ export type ReviewHost = {
   /** A light-mode cap message when the output is too long for this browser, else null. */
   capMessage(job: Job): string | null;
   submit(key: string): void;
+  /** Export without captions (asks for a file first in full mode). Must be called straight from the click. */
+  exportJob(key: string, captions: boolean): void;
 };
+
+export const NO_AUDIO = "This video has no sound, so there are no pauses to cut and nothing to caption.";
+export const ALL_CUT = "Everything is cut, so there is nothing to export. Decline or shorten a cut to keep some of the video.";
 
 const NUDGE = 0.05;
 const WAVE_FLOOR_DB = -60;
@@ -45,6 +50,8 @@ export class CutReview {
   private readonly sliderNote: HTMLElement;
   private readonly inputs = new Map<keyof Job["settings"], { input: HTMLInputElement; value: HTMLElement }>();
   private readonly nextBtn: HTMLButtonElement;
+  private readonly skipBtn: HTMLButtonElement;
+  private readonly gateNote: HTMLElement;
   private readonly resize: ResizeObserver;
   private dragging = false;
   /** Slider values not yet applied: input events are coalesced to one re-proposal per animation frame. */
@@ -84,12 +91,19 @@ export class CutReview {
     this.list.addEventListener("click", (e) => this.onListClick(e));
 
     this.nextBtn = h("button", { type: "button", class: "primary", onclick: () => (this.flushSettings(), this.host.submit(this.job.key)) }, "Next: captions →");
+    this.skipBtn = h(
+      "button",
+      { type: "button", class: "ghost", onclick: () => (this.flushSettings(), this.host.exportJob(this.job.key, false)) },
+      "Skip captions → Export",
+    );
+    this.gateNote = h("div", { class: "notice", hidden: true, "aria-live": "polite" });
     this.el = h(
       "div",
       { class: "review" },
       h("div", { class: "track" }, this.wave, this.timeline),
       settings,
       this.summary,
+      this.gateNote,
       this.capNote,
       h("section", { class: "cuts", "aria-label": "Cuts" }, h("h2", {}, "Cuts"), this.list),
       h(
@@ -98,6 +112,7 @@ export class CutReview {
         h("button", { type: "button", onclick: () => this.approveAllPending() }, "Approve all"),
         h("button", { type: "button", onclick: () => this.declineAll() }, "Decline all"),
         h("span", { class: "spacer" }),
+        this.skipBtn,
         this.nextBtn,
       ),
       h(
@@ -271,13 +286,26 @@ export class CutReview {
     const approved = job.cuts.filter((c) => c.state === "approved").length;
     this.summary.replaceChildren(
       `${fmtDur(dur)} → ${fmtDur(out)}`,
-      h("small", {}, job.cuts.length ? `(${approved} of ${job.cuts.length} cuts approved)` : "(no pauses found)"),
+      h("small", {}, job.cuts.length ? `(${approved} of ${job.cuts.length} cuts approved)` : job.hasAudio === false ? "(no sound)" : "(no pauses found)"),
     );
     const cap = this.host.capMessage(job);
     this.capNote.hidden = !cap;
     this.capNote.textContent = cap ?? "";
-    this.nextBtn.disabled = !!cap || job.pendingHeavy !== null;
+    const noAudio = job.hasAudio === false;
+    const empty = nothingToExport(job);
+    const gate = empty ? ALL_CUT : noAudio ? NO_AUDIO : null;
+    this.gateNote.hidden = !gate;
+    this.gateNote.textContent = gate ?? "";
+    this.gateNote.classList.toggle("warn", empty);
+    const blocked = !!cap || empty || job.pendingHeavy !== null;
+    // Without sound there is nothing to transcribe: export is the way on (no model download).
+    this.nextBtn.hidden = noAudio;
+    this.nextBtn.disabled = blocked;
     this.nextBtn.textContent = job.pendingHeavy === "transcribing" ? "Waiting to transcribe…" : "Next: captions →";
+    this.skipBtn.disabled = blocked;
+    this.skipBtn.textContent = noAudio ? "Export →" : "Skip captions → Export";
+    this.skipBtn.classList.toggle("primary", noAudio);
+    this.skipBtn.classList.toggle("ghost", !noAudio);
   }
 
   private pct(t: number): string {

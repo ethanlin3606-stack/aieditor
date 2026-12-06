@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { advance, jobKey, newJob, nextHeavy, type Job } from "./queue";
+import { advance, jobKey, newJob, nextHeavy, nothingToExport, type Job } from "./queue";
 
 const f = (name: string, size = 100) => ({ name, size, lastModified: 1 });
 const mk = (n: string) => newJob(f(n));
@@ -148,5 +148,30 @@ describe("back to cuts after captions", () => {
   it("skipping captions from cut review keeps earlier caption edits on the job", () => {
     const back = advance(captions(), { type: "backToCuts" });
     expect(advance(back, { type: "skipCaptions" }).lines?.[0].text).toBe("A B");
+  });
+});
+
+describe("no audio / nothing left to export", () => {
+  const all = [{ id: "c", start: 0, end: 10, state: "approved" as const, edited: false }];
+
+  it("nothingToExport is true only once analysed with every part cut", () => {
+    expect(nothingToExport(mk("a"))).toBe(false);
+    expect(nothingToExport(reviewCuts("a"))).toBe(false);
+    expect(nothingToExport({ ...reviewCuts("a"), cuts: all })).toBe(true);
+  });
+
+  it("an all-cut job can't go on to captions or export", () => {
+    const j = { ...reviewCuts("a"), cuts: all };
+    expect(() => advance(j, { type: "submitCuts" })).toThrow(/submitCuts/);
+    expect(() => advance(j, { type: "skipCaptions" })).toThrow(/skipCaptions/);
+    const captions = { ...j, step: "review-captions" as const };
+    expect(() => advance(captions, { type: "submitCaptions" })).toThrow(/submitCaptions/);
+  });
+
+  it("a job without audio can't be transcribed but can skip captions to export", () => {
+    const j = advance(advance(mk("a"), { type: "start" }), { type: "finish", payload: { duration: 3, hasAudio: false } });
+    expect(j.hasAudio).toBe(false);
+    expect(() => advance(j, { type: "submitCuts" })).toThrow(/submitCuts/);
+    expect(advance(j, { type: "skipCaptions" }).pendingHeavy).toBe("exporting");
   });
 });

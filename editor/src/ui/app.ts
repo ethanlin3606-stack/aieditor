@@ -2,7 +2,7 @@
 import { checkLightCap, decideMode, type Caps, type Mode } from "../core/capabilities";
 import { groupWords } from "../core/captions";
 import { outputDuration, proposeCuts, reproposeCuts } from "../core/cuts";
-import { advance, jobKey, newJob, nextHeavy, type HeavyStep, type Job, type JobEvent } from "../core/queue";
+import { advance, jobKey, newJob, nextHeavy, nothingToExport, type HeavyStep, type Job, type JobEvent } from "../core/queue";
 import { detectSilences, silenceAnalysis } from "../core/silence";
 import { transcribe } from "../asr/client";
 import { openInput } from "../media/analyze";
@@ -10,7 +10,7 @@ import { detectCaps } from "../media/caps";
 import { analyze, exportVideo, type ExportTarget } from "../media/client";
 import { deleteJob, flushSaves, loadJobs, onSaveError, saveJob } from "../store/db";
 import { CaptionReview, trackAsr, type AsrState } from "./captionReview";
-import { CutReview, type AnalysisData } from "./cutReview";
+import { ALL_CUT, CutReview, type AnalysisData } from "./cutReview";
 import { errorText, h } from "./dom";
 import { ExportView, outputName, pickTarget, type ExportResult } from "./exportView";
 import { Player } from "./player";
@@ -287,8 +287,10 @@ class App {
   private requestExport(key: string, captions: boolean): void {
     const job = this.get(key);
     if (!job) return;
+    if (nothingToExport(job)) return this.showFlash(ALL_CUT); // no save picker for an empty video
     const cap = this.capMessage(job);
     if (cap) return this.showFlash(cap);
+    if (job.hasAudio === false) captions = false;
     pickTarget(this.mode, job.name).then(
       (target) => {
         const cur = this.get(key);
@@ -411,7 +413,7 @@ class App {
           const s = cur.settings;
           const silences = detectSilences(a.db, a.windowSec, { minPause: s.minPause, sensitivity: s.sensitivity, floorDb: sa.floorDb });
           const cuts = reproposeCuts(cur.cuts, silences, a.duration, s.padding);
-          this.commit({ ...cur, duration: a.duration, loudness: a.loudness, cuts });
+          this.commit({ ...cur, duration: a.duration, hasAudio: a.hasAudio, loudness: a.loudness, cuts });
         },
         (err) => {
           if (!live()) return;
@@ -445,7 +447,7 @@ class App {
     const cuts = job.cuts.length
       ? reproposeCuts(job.cuts, silences, a.duration, s.padding)
       : proposeCuts(silences, a.duration, s.padding);
-    return { duration: a.duration, loudness: a.loudness, cuts };
+    return { duration: a.duration, hasAudio: a.hasAudio, loudness: a.loudness, cuts };
   }
 
   private async runTranscription({ job, file, signal, progress }: RunCtx): Promise<Partial<Job>> {
@@ -681,6 +683,7 @@ class App {
         sliderNote: (k) => this.sliderNote(k),
         capMessage: (j) => this.capMessage(j),
         submit: (k) => this.apply(k, { type: "submitCuts" }),
+        exportJob: (k, withCaptions) => this.requestExport(k, withCaptions),
       }, player);
       el.append(review.el);
       editor.review = review;

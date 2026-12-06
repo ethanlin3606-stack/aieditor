@@ -1,4 +1,4 @@
-import type { Cut } from "./cuts";
+import { outputDuration, type Cut } from "./cuts";
 import { groupWords, splitAtCuts, type CaptionLine, type Word } from "./captions";
 
 export type Step =
@@ -32,6 +32,8 @@ export type Job = {
   progress: number;
   error?: string;
   duration?: number;
+  /** False when analysis found no (decodable) audio track: nothing to cut or caption. Unset before analysis. */
+  hasAudio?: boolean;
   settings: { minPause: number; padding: number; sensitivity: number };
   cuts: Cut[];
   loudness?: number[];
@@ -88,6 +90,11 @@ export function nextHeavy(jobs: Job[]): { job: Job; step: HeavyStep } | null {
   return null;
 }
 
+/** True once analysed with every part cut: there is nothing to caption or export. */
+export function nothingToExport(job: Job): boolean {
+  return job.duration !== undefined && outputDuration(job.cuts, job.duration) <= 0;
+}
+
 const bad = (job: Job, ev: string): never => {
   throw new Error(`Invalid transition: cannot ${ev} a job in step "${job.step}"`);
 };
@@ -120,7 +127,7 @@ export function advance(job: Job, event: JobEvent): Job {
       if (job.step === "exporting") return { ...job, step: "review-captions", pendingHeavy: null, progress: 0, error: undefined };
       return bad(job, ev);
     case "submitCuts":
-      if (job.step !== "review-cuts") return bad(job, ev);
+      if (job.step !== "review-cuts" || job.hasAudio === false || nothingToExport(job)) return bad(job, ev);
       // Already transcribed (back from captions): the words cover the whole original timeline, so no
       // re-transcribe; lines that now cross a cut are split there, the rest keep their edits.
       if (job.words) {
@@ -132,10 +139,10 @@ export function advance(job: Job, event: JobEvent): Job {
       if (job.step !== "review-captions") return bad(job, ev);
       return { ...job, step: "review-cuts", pendingHeavy: null };
     case "submitCaptions":
-      if (job.step !== "review-captions") return bad(job, ev);
+      if (job.step !== "review-captions" || nothingToExport(job)) return bad(job, ev);
       return { ...job, pendingHeavy: "exporting" };
     case "skipCaptions":
-      if (job.step !== "review-cuts") return bad(job, ev);
+      if (job.step !== "review-cuts" || nothingToExport(job)) return bad(job, ev);
       // Caption lines from an earlier pass (back from captions) are kept, unused, for a later return.
       return { ...job, lines: job.lines ?? [], pendingHeavy: "exporting" };
     case "retry": {
