@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Generates the e2e media fixtures (not committed). Idempotent: skips files that exist.
+set -euo pipefail
+cd "$(dirname "$0")/../e2e/fixtures"
+FF="ffmpeg -hide_banner -loglevel error -y"
+
+# gaps.mp4: 10 s, 1280x720 test pattern, 440 Hz tone silent at 2.0-3.0 and 6.0-7.5 s.
+if [ ! -f gaps.mp4 ]; then
+  $FF -f lavfi -i "testsrc2=size=1280x720:rate=30:duration=10" \
+      -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=10" \
+      -af "volume=0.5,volume=enable='between(t,2,3)+between(t,6,7.5)':volume=0" \
+      -c:v libx264 -pix_fmt yuv420p -preset veryfast -c:a aac -b:a 128k -shortest gaps.mp4
+fi
+
+# noaudio.mp4: 3 s video, no audio track.
+if [ ! -f noaudio.mp4 ]; then
+  $FF -f lavfi -i "testsrc2=size=320x240:rate=30:duration=3" \
+      -c:v libx264 -pix_fmt yuv420p -preset veryfast -an noaudio.mp4
+fi
+
+# long40.mp4: 40 min, 160x90 at 1 fps, quiet tone; tiny bitrate.
+if [ ! -f long40.mp4 ]; then
+  $FF -f lavfi -i "testsrc2=size=160x90:rate=1:duration=2400" \
+      -f lavfi -i "sine=frequency=220:sample_rate=16000:duration=2400" \
+      -af "volume=0.05" -ac 1 \
+      -c:v libx264 -pix_fmt yuv420p -preset veryfast -crf 40 -g 60 \
+      -c:a aac -b:a 16k -shortest long40.mp4
+fi

@@ -1,0 +1,128 @@
+import { expect, test, type Page } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { detectSilences } from "../src/core/silence";
+
+type Harness = typeof import("./harness").harness;
+declare global {
+  interface Window {
+    harness: Harness;
+  }
+}
+
+const FFPROBE = "/usr/bin/ffprobe";
+const CODEC_NAMES: Record<string, string> = { avc: "h264", vp9: "vp9", aac: "aac", opus: "opus" };
+
+async function open(page: Page) {
+  await page.goto("/e2e/harness.html");
+  await page.waitForFunction(() => !!window.harness);
+}
+
+function probe(bytes: Buffer, ext: string) {
+  const dir = mkdtempSync(join(tmpdir(), "media-e2e-"));
+  try {
+    const file = join(dir, `out.${ext}`);
+    writeFileSync(file, bytes);
+    const json = execFileSync(FFPROBE, ["-v", "error", "-show_format", "-show_streams", "-of", "json", file], {
+      encoding: "utf8",
+    });
+    return JSON.parse(json) as {
+      format: { duration: string };
+      streams: { codec_type: string; codec_name: string; duration?: string }[];
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test.beforeEach(async ({ page }) => {
+  page.on("console", (m) => console.log(`[browser] ${m.text()}`));
+  page.on("pageerror", (e) => console.log(`[pageerror] ${e.message}`));
+});
+
+test("analyze finds the two silences in gaps.mp4", async ({ page }) => {
+  await open(page);
+  const r = await page.evaluate(() => window.harness.analyze("/e2e/fixtures/gaps.mp4"));
+  expect(r.hasAudio).toBe(true);
+  expect(r.duration).toBeCloseTo(10, 1);
+  expect(r.windowSec).toBeCloseTo(0.01, 6);
+  expect(r.db.length).toBeGreaterThanOrEqual(995);
+  expect(r.db.length).toBeLessThanOrEqual(1005);
+  expect(r.loudness.length).toBeGreaterThan(0);
+  expect(r.loudness.length).toBeLessThanOrEqual(2000);
+  expect(r.progress).toBeCloseTo(1, 2);
+  const silences = detectSilences(Float32Array.from(r.db), r.windowSec, { minPause: 0.5 });
+  expect(silences).toHaveLength(2);
+  expect(silences[0].start).toBeGreaterThan(2.0 - 0.05);
+  expect(silences[0].start).toBeLessThan(2.0 + 0.05);
+  expect(silences[0].end).toBeGreaterThan(3.0 - 0.05);
+  expect(silences[0].end).toBeLessThan(3.0 + 0.05);
+  expect(silences[1].start).toBeGreaterThan(6.0 - 0.05);
+  expect(silences[1].start).toBeLessThan(6.0 + 0.05);
+  expect(silences[1].end).toBeGreaterThan(7.5 - 0.05);
+  expect(silences[1].end).toBeLessThan(7.5 + 0.05);
+});
+
+test("analyze reports no audio for noaudio.mp4", async ({ page }) => {
+  await open(page);
+  const r = await page.evaluate(() => window.harness.analyze("/e2e/fixtures/noaudio.mp4"));
+  expect(r.hasAudio).toBe(false);
+  expect(r.duration).toBeCloseTo(3, 1);
+  expect(r.db).toEqual([]);
+  expect(r.loudness).toEqual([]);
+});
+
+test("pcm16k returns exactly the requested 16 kHz window", async ({ page }) => {
+  await open(page);
+  const tone = await page.evaluate(() => window.harness.pcm("/e2e/fixtures/gaps.mp4", 0.5, 1.5));
+  expect(tone.length).toBe(16000);
+  // lavfi sine is 1/8 amplitude, halved by the fixture -> 0.0625 peak, rms 0.0442
+  expect(tone.rms).toBeGreaterThan(0.04);
+  expect(tone.rms).toBeLessThan(0.048);
+  const quiet = await page.evaluate(() => window.harness.pcm("/e2e/fixtures/gaps.mp4", 2.2, 2.8));
+  expect(quiet.length).toBe(9600);
+  expect(quiet.rms).toBeLessThan(0.01);
+});
+
+test("analyze streams a 40-minute file", async ({ page }) => {
+  await open(page);
+  const r = await page.evaluate(() => window.harness.analyze("/e2e/fixtures/long40.mp4"));
+  expect(r.hasAudio).toBe(true);
+  expect(r.duration).toBeCloseTo(2400, 0);
+  expect(Math.abs(r.db.length - 240000)).toBeLessThanOrEqual(10);
+  expect(r.loudness.length).toBeLessThanOrEqual(2000);
+});
+
+test("export with both cuts approved is 7.5 s in the mode's codecs", async ({ page }) => {
+  await open(page);
+  const { caps, mode } = await page.evaluate(() => window.harness.caps());
+  console.log("caps", JSON.stringify(caps), "mode", JSON.stringify(mode));
+  expect(mode.kind, `unsupported in this browser: ${JSON.stringify(caps)}`).not.toBe("unsupported");
+  const r = await page.evaluate(() => window.harness.exportBuffer("/e2e/fixtures/gaps.mp4"));
+  expect(r.progress).toBeCloseTo(1, 2);
+  const info = probe(Buffer.from(r.base64, "base64"), mode.container);
+  const video = info.streams.find((s) => s.codec_type === "video");
+  const audio = info.streams.find((s) => s.codec_type === "audio");
+  expect(video?.codec_name).toBe(CODEC_NAMES[mode.videoCodec]);
+  expect(audio?.codec_name).toBe(CODEC_NAMES[mode.audioCodec]);
+  const frame = 1 / 30;
+  expect(Math.abs(Number(info.format.duration) - 7.5)).toBeLessThanOrEqual(frame);
+});
+
+test("a cancelled export rejects with AbortError (buffer target)", async ({ page }) => {
+  await open(page);
+  const r = await page.evaluate(() => window.harness.exportBuffer("/e2e/fixtures/gaps.mp4", true));
+  expect(r.error).toBe("AbortError");
+});
+
+test("export to a file handle, and a cancelled one leaves no file", async ({ page }) => {
+  await open(page);
+  const ok = await page.evaluate(() => window.harness.exportFile("/e2e/fixtures/gaps.mp4", "ok.out", false));
+  expect(ok.error).toBeUndefined();
+  expect(ok.size).toBeGreaterThan(10_000);
+  const cancelled = await page.evaluate(() => window.harness.exportFile("/e2e/fixtures/gaps.mp4", "cancel.out", true));
+  expect(cancelled.error).toBe("AbortError");
+  expect(cancelled.exists).toBe(false);
+});
