@@ -10,13 +10,17 @@ export default defineConfig({
   globalSetup: "./e2e/global-setup.ts",
   timeout: 180_000,
   workers: 1,
-  // @slow tests download a real model; run them explicitly with --grep @slow.
+  // @slow tests (the 60-minute memory check in long.spec.ts, and a real-model download in media.spec.ts) are left out of the default run; use `--grep @slow`.
   grepInvert: process.argv.some((a) => a.includes("@slow")) ? undefined : /@slow/,
   reporter: "list",
   use: {
     baseURL: `http://localhost:${PORT}`,
     trace: "off",
-    launchOptions: existsSync(PREINSTALLED) ? { executablePath: PREINSTALLED } : {},
+    launchOptions: {
+      // Exposes exact performance.memory numbers (used by the @slow memory check).
+      args: ["--enable-precise-memory-info"],
+      ...(existsSync(PREINSTALLED) ? { executablePath: PREINSTALLED } : {}),
+    },
   },
   webServer: {
     command: `npx vite --port ${PORT} --strictPort`,

@@ -27,3 +27,12 @@ if [ ! -f long40.mp4 ]; then
       -c:v libx264 -pix_fmt yuv420p -preset veryfast -crf 40 -g 60 \
       -c:a aac -b:a 16k -shortest long40.mp4
 fi
+
+# long60.mp4: 60 min, same recipe. Only generated on request (`make-fixtures.sh long60`; the @slow e2e does so).
+if [ "${1:-}" = "long60" ] && [ ! -f long60.mp4 ]; then
+  $FF -f lavfi -i "testsrc2=size=160x90:rate=1:duration=3600" \
+      -f lavfi -i "sine=frequency=220:sample_rate=16000:duration=3600" \
+      -af "volume=0.05" -ac 1 \
+      -c:v libx264 -pix_fmt yuv420p -preset veryfast -crf 40 -g 60 \
+      -c:a aac -b:a 16k -shortest long60.mp4
+fi
