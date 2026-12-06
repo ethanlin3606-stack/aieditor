@@ -19,8 +19,7 @@ function localBackend() {
   };
 }
 
-async function dbBackend() {
-  const use = window.claude?.use;
+async function dbBackend(use) {
   if (!use) return null;
   const [db, user] = await Promise.all([use("db"), use("user")]);
   if (!db || !user) return null;
@@ -38,9 +37,9 @@ async function dbBackend() {
   };
 }
 
-export async function openStore() {
+export async function openStore(use) {
   let be = null;
-  try { be = await dbBackend(); } catch { be = null; }
+  try { be = await dbBackend(use); } catch { be = null; }
   if (!be) be = localBackend();
   let writing = Promise.resolve();
   const serial = (fn) => (writing = writing.then(fn, fn));

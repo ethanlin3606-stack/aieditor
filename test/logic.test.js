@@ -60,3 +60,11 @@ test("accuracy", () => {
   assert.equal(accuracy([s([null])]).rate, null);
   assert.equal(accuracy([{}]).rate, null);
 });
+
+import { parseLooseJSON } from "../logic.js";
+test("parseLooseJSON handles fences and prose", () => {
+  assert.deepEqual(parseLooseJSON('```json\n{"a":1}\n```'), { a: 1 });
+  assert.deepEqual(parseLooseJSON('Here you go: {"a":[1,2]} hope it helps'), { a: [1, 2] });
+  assert.equal(parseLooseJSON("no json here"), null);
+  assert.equal(parseLooseJSON(""), null);
+});

@@ -148,3 +148,21 @@ export function accuracy(scans) {
   }
   return { hits, misses, rate: hits + misses ? hits / (hits + misses) : null };
 }
+
+export function parseLooseJSON(text) {
+  const s = str(text);
+  if (!s) return null;
+  const tryParse = (x) => { try { return JSON.parse(x); } catch { return undefined; } };
+  const fenced = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  for (const cand of [s, fenced?.[1]]) {
+    if (cand == null) continue;
+    const v = tryParse(cand.trim());
+    if (v !== undefined) return v;
+  }
+  const a = s.indexOf("{"), b = s.lastIndexOf("}");
+  if (a >= 0 && b > a) {
+    const v = tryParse(s.slice(a, b + 1));
+    if (v !== undefined) return v;
+  }
+  return null;
+}
