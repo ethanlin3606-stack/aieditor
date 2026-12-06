@@ -1,0 +1,259 @@
+// E2E for the caption + export screens on the real app page (index.html), desktop and phone.
+import { devices, expect, test, type Page } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const FIXTURES = join(fileURLToPath(new URL(".", import.meta.url)), "fixtures");
+const GAPS = join(FIXTURES, "gaps.mp4");
+const LONG = join(FIXTURES, "long40.mp4");
+const FRAME = 1 / 30; // gaps.mp4 is 30 fps
+const CODEC_NAMES: Record<string, string> = { avc: "h264", vp9: "vp9", aac: "aac", opus: "opus" };
+
+// Speech in the loud parts of gaps.mp4 (silent at 2.0–3.0 and 6.0–7.5 s).
+const WORDS = [
+  { text: "one", start: 0.2, end: 0.5 },
+  { text: "two", start: 0.6, end: 0.9 },
+  { text: "three", start: 1.0, end: 1.3 },
+  { text: "four", start: 1.4, end: 1.7 },
+  { text: "five", start: 3.3, end: 3.6 },
+  { text: "six", start: 3.7, end: 4.0 },
+  { text: "seven", start: 4.1, end: 4.4 },
+];
+
+type Mode = { kind: string; container: "mp4" | "webm"; videoCodec: string; audioCodec: string };
+
+function probe(bytes: Buffer, ext: string) {
+  const dir = mkdtempSync(join(tmpdir(), "export-e2e-"));
+  try {
+    const file = join(dir, `out.${ext}`);
+    writeFileSync(file, bytes);
+    const json = execFileSync("ffprobe", ["-v", "error", "-show_format", "-show_streams", "-of", "json", file], { encoding: "utf8" });
+    return JSON.parse(json) as { format: { duration: string }; streams: { codec_type: string; codec_name: string }[] };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** The mode the app picked, from the same capability probe it uses. */
+async function appMode(page: Page): Promise<Mode> {
+  return page.evaluate(async () => {
+    const { detectCaps } = await import("/src/media/caps.ts");
+    const { decideMode } = await import("/src/core/capabilities.ts");
+    return decideMode(await detectCaps()) as Mode;
+  });
+}
+
+function expectOutput(bytes: Buffer, mode: Mode, keptSec: number) {
+  const info = probe(bytes, mode.container);
+  const video = info.streams.filter((s) => s.codec_type === "video");
+  const audio = info.streams.filter((s) => s.codec_type === "audio");
+  expect(video.map((s) => s.codec_name)).toEqual([CODEC_NAMES[mode.videoCodec]]);
+  expect(audio.map((s) => s.codec_name)).toEqual([CODEC_NAMES[mode.audioCodec]]);
+  const dur = Number(info.format.duration);
+  console.log(`output ${dur.toFixed(3)} s, kept time ${keptSec.toFixed(3)} s, ${mode.container}`);
+  expect(Math.abs(dur - keptSec)).toBeLessThanOrEqual(FRAME);
+}
+
+const queueItem = (page: Page, name: string) => page.locator(".queue-item", { hasText: name });
+const cutRows = (page: Page) => page.locator(".cut-row");
+const captionInputs = (page: Page) => page.locator(".caption-row .cap-text");
+
+async function open(page: Page) {
+  page.on("console", (m) => console.log(`[browser] ${m.text()}`));
+  page.on("pageerror", (e) => console.log(`[pageerror] ${e.message}`));
+  page.on("dialog", (d) => void d.accept());
+  await page.goto("/");
+  await expect(page.locator("#app[data-ready]")).toBeAttached({ timeout: 30_000 });
+}
+
+/** Approve both gaps with padding 0 (cuts = the silent gaps), submit, and wait for the caption lines. */
+async function toCaptions(page: Page) {
+  await expect(cutRows(page)).toHaveCount(2, { timeout: 60_000 });
+  await page.getByLabel("Padding").fill("0");
+  await page.getByRole("button", { name: "Approve all" }).click();
+  await page.getByRole("button", { name: /Next: captions/ }).click();
+  await expect(captionInputs(page)).toHaveCount(3, { timeout: 30_000 });
+}
+
+/** The app's own kept time (output seconds), shown on the export screen. */
+async function keptTime(page: Page): Promise<number> {
+  const kept = Number(await page.locator(".out-length").getAttribute("data-seconds"));
+  // Padding 0 makes the cuts the 1.0 s and 1.5 s gaps, so 10 s of source keeps 7.5 s (to the 10 ms analysis grid).
+  expect(Math.abs(kept - 7.5)).toBeLessThanOrEqual(0.04);
+  return kept;
+}
+
+const injectWords = (page: Page) =>
+  page.addInitScript((words) => {
+    (globalThis as { __FAKE_ASR__?: unknown }).__FAKE_ASR__ = words;
+  }, WORDS);
+
+test.describe("desktop", () => {
+  test("captions → edit → export → done; output matches the kept time; next video opens", async ({ page }) => {
+    await injectWords(page);
+    await page.addInitScript(() => {
+      (globalThis as { __FORCE_BUFFER_EXPORT__?: boolean }).__FORCE_BUFFER_EXPORT__ = true;
+    });
+    await open(page);
+    const mode = await appMode(page);
+    expect(mode.kind).toBe("full");
+    await page.locator("#add-input").setInputFiles([
+      { name: "gaps.mp4", mimeType: "video/mp4", buffer: readFileSync(GAPS) },
+      { name: "second.mp4", mimeType: "video/mp4", buffer: readFileSync(GAPS) },
+    ]);
+    await toCaptions(page);
+
+    // 3-word lines, never across a gap.
+    await expect(captionInputs(page).nth(0)).toHaveValue("one two three");
+    await expect(captionInputs(page).nth(1)).toHaveValue("four");
+    await expect(captionInputs(page).nth(2)).toHaveValue("five six seven");
+    // Merging "four" into "five six seven" would cross the approved 2.0–3.0 cut.
+    await expect(page.locator(".caption-row").nth(1).getByRole("button", { name: "Merge ↓" })).toBeDisabled();
+    await page.getByLabel("Caption 1 text").fill("one TWO three");
+    await expect(page.getByLabel("Caption 1 text")).toHaveValue("one TWO three");
+
+    // The preview font is the bundled Montserrat ExtraBold.
+    await expect.poll(() => page.evaluate(() => document.fonts.check("800 20px Montserrat", "Ag"))).toBe(true);
+
+    await page.getByRole("button", { name: "Export with captions →" }).click();
+    // While it runs: progress, a time-left estimate and that the file is built in memory (forced buffer).
+    await expect(page.locator(".export-panel")).toContainText(/About .+ left · the file is built in this browser's memory/);
+    await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "done", { timeout: 60_000 });
+    const kept = await keptTime(page);
+    const link = page.getByRole("link", { name: /Download gaps-cut\./ });
+    await expect(link).toHaveAttribute("download", `gaps-cut.${mode.container}`);
+    const [download] = await Promise.all([page.waitForEvent("download"), link.click()]);
+    expectOutput(readFileSync(await download.path()), mode, kept);
+
+    // The edit was saved with the job (captions are burned in from these lines).
+    await page.getByRole("button", { name: "Open next video in queue" }).click();
+    await expect(page.locator(".ed-head h1")).toHaveText("second.mp4");
+    await expect(page.locator(".ed-head h1")).toBeFocused();
+    await expect(queueItem(page, "second.mp4")).toHaveAttribute("aria-current", "true");
+  });
+
+  test("cancelling an export returns to captions; Skip captions then exports without them", async ({ page }) => {
+    await injectWords(page);
+    await page.addInitScript(() => {
+      (globalThis as { __FORCE_BUFFER_EXPORT__?: boolean }).__FORCE_BUFFER_EXPORT__ = true;
+    });
+    await open(page);
+    await page.locator("#add-input").setInputFiles(GAPS);
+    await toCaptions(page);
+
+    await page.getByRole("button", { name: "Export with captions →" }).click();
+    await page.getByRole("button", { name: "Cancel export" }).click();
+    await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "review-captions");
+    await expect(page.locator(".notice[role=status]")).toContainText("Export of “gaps.mp4” cancelled.");
+    await expect(captionInputs(page)).toHaveCount(3); // the lines are kept
+
+    await page.getByRole("button", { name: "Skip captions" }).click();
+    await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "done", { timeout: 60_000 });
+    await expect(page.getByRole("link", { name: /Download gaps-cut\./ })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Open next video in queue" })).toBeDisabled();
+  });
+  test("full mode: Export asks for a file and streams into it; a cancelled export leaves no file", async ({ page }) => {
+    await injectWords(page);
+    await page.addInitScript(() => {
+      // Stand-in for the save picker: an origin-private file (a real FileSystemFileHandle).
+      const w = window as unknown as { __picked: string[]; showSaveFilePicker: unknown };
+      w.__picked = [];
+      w.showSaveFilePicker = async (o: { suggestedName: string }) => {
+        w.__picked.push(o.suggestedName);
+        const dir = await navigator.storage.getDirectory();
+        return dir.getFileHandle(`${w.__picked.length}-${o.suggestedName}`, { create: true });
+      };
+    });
+    await open(page);
+    const mode = await appMode(page);
+    await page.locator("#add-input").setInputFiles(GAPS);
+    await toCaptions(page);
+    const files = () =>
+      page.evaluate(async () => {
+        const out: Record<string, number> = {};
+        const dir = (await navigator.storage.getDirectory()) as unknown as AsyncIterable<[string, FileSystemFileHandle]>;
+        for await (const [name, h] of dir) out[name] = (await h.getFile()).size;
+        return out;
+      });
+
+    await page.getByRole("button", { name: "Export with captions →" }).click();
+    await page.getByRole("button", { name: "Cancel export" }).click();
+    await expect(page.locator(".notice[role=status]")).toContainText("The unfinished file was removed.");
+    await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "review-captions");
+    expect(await files()).toEqual({});
+
+    await page.getByRole("button", { name: "Export with captions →" }).click();
+    await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "done", { timeout: 60_000 });
+    const name = `2-gaps-cut.${mode.container}`;
+    await expect(page.locator(".export-panel")).toContainText(`Saved as “${name}”.`);
+    expect(await page.evaluate(() => (window as unknown as { __picked: string[] }).__picked)).toEqual([
+      `gaps-cut.${mode.container}`,
+      `gaps-cut.${mode.container}`,
+    ]);
+    expect(Object.keys(await files())).toEqual([name]);
+    const bytes = await page.evaluate(async (n) => {
+      const f = await (await (await navigator.storage.getDirectory()).getFileHandle(n)).getFile();
+      const b = new Uint8Array(await f.arrayBuffer());
+      let s = "";
+      for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
+      return btoa(s);
+    }, name);
+    expectOutput(Buffer.from(bytes, "base64"), mode, await keptTime(page));
+  });
+});
+
+test.describe("phone (Pixel 7, light mode)", () => {
+  const { defaultBrowserType: _, ...pixel7 } = devices["Pixel 7"]; // chromium anyway; can't be set per group
+  test.use({ ...pixel7, deviceScaleFactor: 1 });
+
+  test("top tabs, 40-min cap message, export to memory then the share sheet", async ({ page }) => {
+    await injectWords(page);
+    await page.addInitScript(() => {
+      // Phone browsers have no File System Access (→ light mode); capture what the share sheet gets.
+      delete (Window.prototype as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+      delete (window as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+      const w = window as unknown as { __shared?: File[] };
+      Object.assign(navigator, {
+        canShare: (d: { files?: File[] }) => !!d.files?.length,
+        share: async (d: { files: File[] }) => void (w.__shared = d.files),
+      });
+    });
+    await open(page);
+    const mode = await appMode(page);
+    expect(mode.kind).toBe("light");
+
+    await page.locator("#add-input").setInputFiles(LONG);
+    await expect(page.locator(".editor")).toContainText("This video is 40 min");
+    await expect(page.locator(".editor")).toContainText("at most 15 min");
+    // The queue is a row of tabs above the editor.
+    const q = (await page.locator(".queue").boundingBox())!;
+    const m = (await page.locator(".main").boundingBox())!;
+    expect(q.y + q.height).toBeLessThanOrEqual(m.y + 1);
+    expect(q.width).toBeGreaterThan(page.viewportSize()!.width - 2);
+    await page.getByRole("button", { name: "Remove" }).click(); // the dialog is accepted
+
+    await page.locator("#add-input").setInputFiles(GAPS);
+    await toCaptions(page);
+    for (const b of await page.locator(".caption-review button:visible, .caption-row button:visible").all()) {
+      const box = (await b.boundingBox())!;
+      expect(Math.min(box.width, box.height), await b.innerText()).toBeGreaterThanOrEqual(44);
+    }
+    await page.getByRole("button", { name: "Export with captions →" }).click();
+    await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "done", { timeout: 90_000 });
+    const kept = await keptTime(page);
+    await page.getByRole("button", { name: "Save or share video" }).click();
+    const shared = await page.evaluate(async () => {
+      const f = (window as unknown as { __shared?: File[] }).__shared?.[0];
+      if (!f) return null;
+      const bytes = new Uint8Array(await f.arrayBuffer());
+      let s = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      return { name: f.name, type: f.type, base64: btoa(s) };
+    });
+    expect(shared?.name).toBe(`gaps-cut.${mode.container}`);
+    expectOutput(Buffer.from(shared!.base64, "base64"), mode, kept);
+  });
+});

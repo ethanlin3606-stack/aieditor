@@ -7,12 +7,14 @@ import { detectSilences } from "../core/silence";
 import { transcribe } from "../asr/client";
 import { openInput } from "../media/analyze";
 import { detectCaps } from "../media/caps";
-import { analyze } from "../media/client";
+import { analyze, exportVideo, type ExportTarget } from "../media/client";
 import { deleteJob, flushSaves, loadJobs, onSaveError, saveJob } from "../store/db";
+import { CaptionReview, trackAsr, type AsrState } from "./captionReview";
 import { CutReview, type AnalysisData } from "./cutReview";
 import { errorText, h } from "./dom";
+import { ExportView, outputName, pickTarget, type ExportResult } from "./exportView";
 import { Player } from "./player";
-import { jobStatus, QueueView } from "./queue";
+import { jobStatus, nextNeedingUser, QueueView } from "./queue";
 
 /** What a heavy-step runner gets. `progress` is ignored once the run is cancelled or its job removed. */
 export type RunCtx = { job: Job; file: File; signal: AbortSignal; progress: (p: number) => void };
@@ -22,7 +24,9 @@ export type Runner = (ctx: RunCtx) => Promise<Partial<Job>>;
 type Running = { key: string; step: HeavyStep; ctrl: AbortController };
 /** A restored job re-reading its audio (heavy, one at a time) while its review stays open. */
 type Reread = { progress: number; error?: string };
-type EditorKind = "refile" | "wait" | "review" | "after" | "failed";
+/** Where an export goes and whether it has captions. Memory only: file handles are not saved. */
+type ExportReq = { target: ExportTarget; captions: boolean; startedAt: number | null };
+type EditorKind = "refile" | "wait" | "review" | "captions" | "export" | "failed";
 type Editor = {
   key: string;
   kind: EditorKind;
@@ -30,6 +34,7 @@ type Editor = {
   head: (job: Job) => void;
   patch: (job: Job) => void;
   review?: CutReview;
+  captions?: CaptionReview;
 };
 
 const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv)$/i;
@@ -71,6 +76,10 @@ class App {
   private running: Running | null = null;
   /** Restored jobs in review whose loudness must be re-read before the sliders work again. */
   private readonly rereads = new Map<string, Reread>();
+  /** Speech-model progress per transcribing job (max so far per phase). */
+  private readonly asr = new Map<string, AsrState>();
+  private readonly exportReqs = new Map<string, ExportReq>();
+  private readonly results = new Map<string, ExportResult>();
   private editor: Editor | null = null;
   private player: { key: string; player: Player } | null = null;
   private readonly queue: QueueView;
@@ -78,10 +87,11 @@ class App {
   private readonly banners: HTMLElement;
   private readonly flash: HTMLElement;
 
-  /** Heavy steps this build can run. Task 8 adds `exporting` here. */
+  /** Heavy steps this build can run. */
   private readonly runners: Partial<Record<HeavyStep, Runner>> = {
     analyzing: (ctx) => this.runAnalysis(ctx),
     transcribing: (ctx) => this.runTranscription(ctx),
+    exporting: (ctx) => this.runExport(ctx),
   };
 
   constructor(
@@ -199,7 +209,9 @@ class App {
         if (existing.needsFile) {
           // Restored mid-review: re-read the audio (queued as heavy work) so the settings sliders work again.
           if (existing.step === "review-cuts" && !this.analyses.has(key)) this.rereads.set(key, { progress: 0 });
-          this.commit({ ...existing, needsFile: false });
+          // A queued export's destination isn't saved across reloads: the user picks it again.
+          const pendingHeavy = existing.pendingHeavy === "exporting" && !this.exportReqs.has(key) ? null : existing.pendingHeavy;
+          this.commit({ ...existing, needsFile: false, pendingHeavy });
         }
       } else {
         // A key may have been deleted earlier in this session: revive it so the first save isn't dropped.
@@ -231,6 +243,9 @@ class App {
     this.files.delete(key);
     this.analyses.delete(key);
     this.rereads.delete(key);
+    this.asr.delete(key);
+    this.exportReqs.delete(key);
+    this.dropResult(key);
     const url = this.urls.get(key);
     if (url) URL.revokeObjectURL(url);
     this.urls.delete(key);
@@ -245,7 +260,62 @@ class App {
       this.running.ctrl.abort();
       this.running = null;
     }
+    this.exportReqs.delete(key);
     this.apply(key, { type: "cancel" });
+  }
+
+  /** Export screen's Cancel: stops a running export, or takes a waiting one out of line. */
+  private cancelExport(key: string): void {
+    const job = this.get(key);
+    if (!job) return;
+    if (job.step === "exporting") return this.cancel(key);
+    this.exportReqs.delete(key);
+    if (job.pendingHeavy === "exporting") this.commit({ ...job, pendingHeavy: null });
+  }
+
+  private retry(key: string): void {
+    this.apply(key, { type: "retry" });
+    const job = this.get(key);
+    // Retrying an export whose destination was lost (reload): back to captions to pick it again.
+    if (job?.pendingHeavy === "exporting" && !this.exportReqs.has(key)) this.commit({ ...job, pendingHeavy: null });
+  }
+
+  /**
+   * "Export" / "Skip captions". Light mode re-checks the output cap first; full mode asks for the file
+   * here, inside the click, because the save picker needs the user's gesture. Then the export is queued.
+   */
+  private requestExport(key: string, captions: boolean): void {
+    const job = this.get(key);
+    if (!job) return;
+    const cap = this.capMessage(job);
+    if (cap) return this.showFlash(cap);
+    pickTarget(this.mode, job.name).then(
+      (target) => {
+        const cur = this.get(key);
+        if (!target || !cur || cur.needsFile) return;
+        if (cur.step === "transcribing") this.cancel(key); // skipping captions while transcribing
+        const now = this.get(key)!;
+        const ev: JobEvent | null =
+          now.step === "review-captions" ? { type: "submitCaptions" } : now.step === "review-cuts" && !captions ? { type: "skipCaptions" } : null;
+        if (!ev) return;
+        this.exportReqs.set(key, { target, captions, startedAt: null });
+        this.apply(key, ev);
+        const after = this.get(key); // the scheduler may already have started it
+        if (after?.pendingHeavy !== "exporting" && after?.step !== "exporting") this.exportReqs.delete(key);
+      },
+      (err) => this.showFlash(`Couldn't choose where to save the video: ${errorText(err)}`),
+    );
+  }
+
+  private dropResult(key: string): void {
+    const r = this.results.get(key);
+    if (r?.kind === "buffer") URL.revokeObjectURL(r.url);
+    this.results.delete(key);
+  }
+
+  private openNext(key: string): void {
+    this.select(key);
+    this.main.querySelector<HTMLElement>(".ed-head h1")?.focus();
   }
 
   private moveUp(key: string): void {
@@ -269,7 +339,9 @@ class App {
       const j = this.get(key);
       if (!r.error && (!j || (j.step !== "review-cuts" && !j.needsFile) || j.pendingHeavy !== null)) this.rereads.delete(key);
     }
-    const eligible = this.jobs.filter((j) => !(j.pendingHeavy && !this.runners[j.pendingHeavy]));
+    const eligible = this.jobs.filter(
+      (j) => !(j.pendingHeavy && !this.runners[j.pendingHeavy]) && !(j.pendingHeavy === "exporting" && !this.exportReqs.has(j.key)),
+    );
     const next = nextHeavy(eligible);
     // Heavy work runs one at a time, in queue order; a re-read counts as heavy work.
     const reread = this.jobs.find((j) => this.wantsReread(j));
@@ -376,17 +448,53 @@ class App {
 
   private async runTranscription({ job, file, signal, progress }: RunCtx): Promise<Partial<Job>> {
     let best = 0; // model download progress can go backwards; show the max so far
+    this.asr.delete(job.key);
     const words = await transcribe(
       file,
       this.mode,
       this.caps,
-      ({ phase, value }) => {
-        const p = phase === "download" ? 0.25 * value : 0.25 + 0.75 * value;
+      (ev) => {
+        if (signal.aborted) return;
+        this.asr.set(job.key, trackAsr(this.asr.get(job.key) ?? null, ev));
+        const p = ev.phase === "download" ? 0.25 * ev.value : 0.25 + 0.75 * ev.value;
         if (p > best) progress((best = p));
+        else this.render();
       },
       signal,
     );
+    this.asr.delete(job.key);
     return { words, lines: groupWords(words, job.cuts) };
+  }
+
+  private async runExport({ job, file, signal, progress }: RunCtx): Promise<Partial<Job>> {
+    const req = this.exportReqs.get(job.key);
+    if (!req) throw new Error("No place to save the video was chosen.");
+    if (job.duration === undefined) throw new Error("The video hasn't been analysed yet.");
+    const cap = this.capMessage(job);
+    if (cap) throw new Error(cap);
+    req.startedAt = performance.now();
+    const { target } = req;
+    const name = target.kind === "file" ? target.handle.name : outputName(job.name, this.mode.container);
+    const opts = { cuts: job.cuts, duration: job.duration, lines: req.captions ? (job.lines ?? []) : [], style: job.style, mode: this.mode };
+    let blob: Blob | void;
+    try {
+      blob = await exportVideo(file, opts, target, progress, signal);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        // Reported once the worker has stopped, so "removed" is true when it is said.
+        this.showFlash(`Export of “${job.name}” cancelled.${target.kind === "file" ? " The unfinished file was removed." : ""}`);
+      } else if (target.kind === "file") {
+        throw new Error(`${errorText(err)} The unfinished file was removed.`);
+      }
+      throw err;
+    }
+    if (signal.aborted) return {};
+    this.exportReqs.delete(job.key);
+    this.dropResult(job.key);
+    if (target.kind === "file") this.results.set(job.key, { kind: "file", name });
+    else if (blob) this.results.set(job.key, { kind: "buffer", name, blob, url: URL.createObjectURL(blob) });
+    else throw new Error("The export produced no file.");
+    return {};
   }
 
   // ---------- rendering ----------
@@ -402,9 +510,11 @@ class App {
   private kindOf(job: Job): EditorKind {
     if (job.needsFile) return "refile";
     if (job.step === "queued" || job.step === "analyzing") return "wait";
-    if (job.step === "review-cuts") return "review";
+    const exportQueued = job.pendingHeavy === "exporting" && this.exportReqs.has(job.key);
+    if (job.step === "review-cuts") return exportQueued ? "export" : "review";
     if (job.step === "failed") return "failed";
-    return "after";
+    if (job.step === "transcribing" || (job.step === "review-captions" && !exportQueued)) return "captions";
+    return "export";
   }
 
   private renderEditor(): void {
@@ -419,6 +529,9 @@ class App {
       this.dropEditor();
       this.editor = this.buildEditor(job, kind);
       this.main.replaceChildren(this.editor.el);
+      // A new screen starts at its top (the previous one may have been scrolled to its buttons).
+      this.main.parentElement!.scrollTop = 0;
+      if (this.main.getBoundingClientRect().top < 0) this.main.scrollIntoView();
     }
     this.editor.head(job);
     this.editor.patch(job);
@@ -426,6 +539,7 @@ class App {
 
   private dropEditor(): void {
     this.editor?.review?.destroy();
+    this.editor?.captions?.destroy();
     this.editor = null;
     if (this.player && this.player.key !== this.selected) {
       this.player.player.destroy();
@@ -469,7 +583,7 @@ class App {
     const head = h(
       "div",
       { class: "ed-head" },
-      h("h1", {}, job.name),
+      h("h1", { tabindex: "-1" }, job.name),
       status,
       moveBtn,
       cancelBtn,
@@ -515,7 +629,7 @@ class App {
           "div",
           { class: "notice warn", role: "alert" },
           msg,
-          h("button", { type: "button", class: "primary", onclick: () => this.apply(key, { type: "retry" }) }, "Retry"),
+          h("button", { type: "button", class: "primary", onclick: () => this.retry(key) }, "Retry"),
         ),
       );
       editor.patch = (j) => (msg.textContent = `This step failed: ${j.error ?? "unknown error"}`);
@@ -534,6 +648,22 @@ class App {
         big.textContent = j.step === "analyzing" ? `Analyzing ${Math.round(j.progress * 100)}%` : "Queued: waits for the video ahead of it";
         bar.style.width = `${Math.round((j.step === "analyzing" ? j.progress : 0) * 100)}%`;
       };
+      return editor;
+    }
+
+    if (kind === "export") {
+      const view = new ExportView(key, {
+        cancel: (k) => this.cancelExport(k),
+        next: (k) => nextNeedingUser(this.jobs, k),
+        open: (k) => this.openNext(k),
+      });
+      el.append(view.el);
+      editor.patch = (j) =>
+        view.render(j, {
+          startedAt: this.exportReqs.get(key)?.startedAt ?? null,
+          target: this.exportReqs.get(key)?.target.kind ?? null,
+          result: this.results.get(key) ?? null,
+        });
       return editor;
     }
 
@@ -556,21 +686,18 @@ class App {
       return editor;
     }
 
-    // after: transcribing / review-captions (the caption screens are Task 8)
-    const big = h("div", { class: "big" });
-    const bar = h("i", {});
-    const barWrap = h("div", { class: "bar" }, bar);
-    el.append(h("div", { class: "status-panel", role: "status" }, big, barWrap));
+    // captions: transcription progress, then caption review
+    const captions = new CaptionReview(job, {
+      update: (j) => this.commit(j),
+      asr: (k) => this.asr.get(k) ?? null,
+      capMessage: (j) => this.capMessage(j),
+      exportJob: (k, withCaptions) => this.requestExport(k, withCaptions),
+    }, player);
+    el.append(captions.el);
+    editor.captions = captions;
     editor.patch = (j) => {
-      player.setData({ cuts: j.cuts, duration: j.duration ?? 0, lines: j.lines, style: j.style });
-      barWrap.hidden = j.step !== "transcribing" && j.step !== "exporting";
-      bar.style.width = `${Math.round(j.progress * 100)}%`;
-      big.textContent =
-        j.step === "transcribing"
-          ? `Transcribing… ${Math.round(j.progress * 100)}%`
-          : j.step === "review-captions"
-            ? "Captions ready (next step coming soon)"
-            : jobStatus({ job: j }).text;
+      captions.render(j);
+      player.setData(captions.playerData(j));
     };
     return editor;
   }

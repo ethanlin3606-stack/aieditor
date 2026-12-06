@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Cut } from "./cuts";
 import {
   activeWordIndex,
+  canMerge,
   editText,
   groupWords,
   linesForOutput,
@@ -160,5 +161,21 @@ describe("activeWordIndex", () => {
   it("clamps before and after the line", () => {
     expect(activeWordIndex(l, 0)).toBe(0);
     expect(activeWordIndex(l, 99)).toBe(2);
+  });
+});
+
+describe("canMerge", () => {
+  const lines = groupWords([w("a", 0, 0.4), w("b", 0.5, 0.9), w("c", 3.1, 3.4)], [], { maxWords: 1, maxDur: 5 });
+  it("allows merging neighbours with no approved cut between them", () => {
+    expect(canMerge(lines, lines[0].id, [])).toBe(true);
+    expect(canMerge(lines, lines[1].id, [cut(1, 3, "declined")])).toBe(true);
+  });
+  it("refuses a merge across an approved cut", () => {
+    expect(canMerge(lines, lines[1].id, [cut(1, 3)])).toBe(false);
+    expect(canMerge(lines, lines[0].id, [cut(1, 3)])).toBe(true);
+  });
+  it("refuses the last line and unknown ids", () => {
+    expect(canMerge(lines, lines[2].id, [])).toBe(false);
+    expect(canMerge(lines, "nope", [])).toBe(false);
   });
 });

@@ -17,6 +17,7 @@ import { linesForOutput, type CaptionLine } from "../core/captions";
 import { keptRanges, type Cut } from "../core/cuts";
 import type { CaptionStyle } from "../core/queue";
 import type { Range } from "../core/types";
+import { loadCaptionFont } from "../ui/captionFont";
 import { drawCaption } from "../ui/drawCaption";
 import { openInput, readPlanes, throttle, type Progress } from "./analyze";
 import { RangeAudio } from "./stream";
@@ -94,7 +95,10 @@ export async function exportVideo(
   const input = openInput(file);
   let fileSink: FileSink | null = null;
   let output: Output | null = null;
+  const captions = linesForOutput(opts.lines, opts.cuts, opts.duration).sort((a, b) => a.start - b.start);
   try {
+    // Worker contexts don't see the page's fonts: load the caption font here, before the first frame.
+    if (captions.length) await loadCaptionFont();
     const videoTrack = await input.getPrimaryVideoTrack();
     if (!videoTrack) throw new Error("The file has no video track.");
     if (!(await videoTrack.canDecode())) throw new Error(`This browser cannot decode the video (${videoTrack.codec}).`);
@@ -121,7 +125,6 @@ export async function exportVideo(
 
     const report = throttle(onProgress);
     const pacer = new Pacer();
-    const captions = linesForOutput(opts.lines, opts.cuts, opts.duration).sort((a, b) => a.start - b.start);
     let capIdx = 0; // frames arrive in output-time order, so a cursor suffices
     const captionAt = (outT: number) => {
       while (capIdx < captions.length && captions[capIdx].end - EPS <= outT) capIdx++;

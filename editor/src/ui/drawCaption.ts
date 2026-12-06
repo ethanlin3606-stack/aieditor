@@ -1,9 +1,10 @@
 import { activeWordIndex, type CaptionLine } from "../core/captions";
 import type { CaptionStyle } from "../core/queue";
+import { CAPTION_FAMILY } from "./captionFont";
 
 export type Ctx2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
-const FONT_FAMILY = "Montserrat, sans-serif";
+const FONT_FAMILY = `${CAPTION_FAMILY}, sans-serif`;
 const OUTLINE = "rgba(0, 0, 0, 0.9)";
 const BOX = "rgba(0, 0, 0, 0.55)";
 const MAX_WIDTH = 0.9; // of the frame width

@@ -102,6 +102,15 @@ export function mergeWithNext(lines: CaptionLine[], id: string): CaptionLine[] {
   return [...lines.slice(0, i), merged, ...lines.slice(i + 2)];
 }
 
+/** Whether a line can merge with the next one: there is a next line and no approved cut lies between them. */
+export function canMerge(lines: CaptionLine[], id: string, cuts: Cut[]): boolean {
+  const i = lines.findIndex((l) => l.id === id);
+  if (i < 0 || i >= lines.length - 1) return false;
+  const a = lines[i];
+  const b = lines[i + 1];
+  return !cuts.some((c) => c.state === "approved" && c.start < b.start && c.end > a.end);
+}
+
 /** Shifts a line's start/end by the given seconds; the end never goes before the start. */
 export function nudge(lines: CaptionLine[], id: string, dStart: number, dEnd: number): CaptionLine[] {
   return lines.map((l) => {

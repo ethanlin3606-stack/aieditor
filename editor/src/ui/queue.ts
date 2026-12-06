@@ -17,11 +17,15 @@ export function jobStatus({ job }: QueueEntry): { text: string; attention: boole
     case "review-cuts":
       return job.pendingHeavy === "transcribing"
         ? { text: "Waiting to transcribe", attention: false, progress: null }
-        : { text: "Review cuts", attention: true, progress: null };
+        : job.pendingHeavy === "exporting"
+          ? { text: "Waiting to export", attention: false, progress: null }
+          : { text: "Review cuts", attention: true, progress: null };
     case "transcribing":
       return { text: `Transcribing ${pct(job.progress)}`, attention: false, progress: job.progress };
     case "review-captions":
-      return { text: "Captions ready", attention: true, progress: null };
+      return job.pendingHeavy === "exporting"
+        ? { text: "Waiting to export", attention: false, progress: null }
+        : { text: "Captions ready", attention: true, progress: null };
     case "exporting":
       return { text: `Exporting ${pct(job.progress)}`, attention: false, progress: job.progress };
     case "done":
@@ -29,6 +33,13 @@ export function jobStatus({ job }: QueueEntry): { text: string; attention: boole
     case "failed":
       return { text: "Failed: retry?", attention: true, progress: null };
   }
+}
+
+/** The next job after `currentKey` (wrapping around) that is waiting on the user, or null. */
+export function nextNeedingUser(jobs: Job[], currentKey: string): Job | null {
+  const i = jobs.findIndex((j) => j.key === currentKey);
+  const order = [...jobs.slice(i + 1), ...jobs.slice(0, Math.max(0, i))];
+  return order.find((job) => job.key !== currentKey && jobStatus({ job }).attention) ?? null;
 }
 
 export class QueueView {
