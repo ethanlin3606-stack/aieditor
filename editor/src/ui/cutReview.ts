@@ -12,6 +12,8 @@ export type ReviewHost = {
   update(job: Job): void;
   /** The in-memory loudness for live re-proposals; null after a reload until re-analysed. */
   analysis(key: string): AnalysisData | null;
+  /** Why the sliders are locked (e.g. "Re-reading audio… 40%"), or null when they work. */
+  sliderNote(key: string): string | null;
   /** A light-mode cap message when the output is too long for this browser, else null. */
   capMessage(job: Job): string | null;
   submit(key: string): void;
@@ -89,8 +91,8 @@ export class CutReview {
       h(
         "div",
         { class: "actions" },
-        h("button", { type: "button", onclick: () => this.setAll("approved") }, "Approve all"),
-        h("button", { type: "button", onclick: () => this.setAll("declined") }, "Decline all"),
+        h("button", { type: "button", onclick: () => this.approveAllPending() }, "Approve all"),
+        h("button", { type: "button", onclick: () => this.declineAll() }, "Decline all"),
         h("span", { class: "spacer" }),
         this.nextBtn,
       ),
@@ -159,8 +161,15 @@ export class CutReview {
     this.commit(setState(this.job.cuts, id, state));
   }
 
-  private setAll(state: CutState): void {
-    this.commit(this.job.cuts.map((c) => ({ ...c, state })));
+  /** Approve all: only pending cuts change; declined ones stay declined. */
+  private approveAllPending(): void {
+    const ids = this.job.cuts.filter((c) => c.state === "pending").map((c) => c.id);
+    this.commit(ids.reduce((cuts, id) => setState(cuts, id, "approved"), this.job.cuts));
+  }
+
+  /** Decline all: every cut. */
+  private declineAll(): void {
+    this.commit(this.job.cuts.reduce((cuts, c) => setState(cuts, c.id, "declined"), this.job.cuts));
   }
 
   private select(id: string, seek: boolean): void {
@@ -225,10 +234,9 @@ export class CutReview {
       input.disabled = !hasDb;
       value.textContent = s.fmt(v);
     }
-    this.sliderNote.hidden = hasDb;
-    this.sliderNote.textContent = hasDb
-      ? ""
-      : "Settings are locked after a reload: the sound analysis isn't stored on this device. Your cuts and decisions are kept.";
+    const note = hasDb ? null : this.host.sliderNote(this.job.key);
+    this.sliderNote.hidden = !note;
+    this.sliderNote.textContent = note ?? "";
   }
 
   private renderSummary(): void {

@@ -20,6 +20,8 @@ export type RunCtx = { job: Job; file: File; signal: AbortSignal; progress: (p: 
 export type Runner = (ctx: RunCtx) => Promise<Partial<Job>>;
 
 type Running = { key: string; step: HeavyStep; ctrl: AbortController };
+/** A restored job re-reading its audio (heavy, one at a time) while its review stays open. */
+type Reread = { progress: number; error?: string };
 type EditorKind = "refile" | "wait" | "review" | "after" | "failed";
 type Editor = {
   key: string;
@@ -67,6 +69,8 @@ class App {
   private readonly fileDur = new Map<string, number>();
   private selected: string | null = null;
   private running: Running | null = null;
+  /** Restored jobs in review whose loudness must be re-read before the sliders work again. */
+  private readonly rereads = new Map<string, Reread>();
   private editor: Editor | null = null;
   private player: { key: string; player: Player } | null = null;
   private readonly queue: QueueView;
@@ -159,15 +163,18 @@ class App {
     this.render();
   }
 
+  /** Light mode, once analysed: the output-length gate (blocks "Next: captions" while over the cap). */
   private capMessage(job: Job): string | null {
-    if (this.mode.maxOutputSec === null) return null;
-    const est = job.duration !== undefined ? outputDuration(job.cuts, job.duration) : this.fileDur.get(job.key);
-    return est === undefined ? null : checkLightCap(this.mode, est);
+    if (this.mode.maxOutputSec === null || job.duration === undefined) return null;
+    return checkLightCap(this.mode, outputDuration(job.cuts, job.duration));
   }
 
-  /** Over the light-mode cap before analysis: keep the job, but don't queue heavy work for it. */
-  private isHeld(job: Job): boolean {
-    return job.step === "queued" && this.capMessage(job) !== null;
+  /** Light mode, before analysis: an early warning from the input length. Not a gate: pauses may bring it under. */
+  private capWarning(job: Job): string | null {
+    const cap = this.mode.maxOutputSec;
+    const d = this.fileDur.get(job.key);
+    if (cap === null || job.duration !== undefined || d === undefined || d <= cap) return null;
+    return `This video is ${Math.ceil(d / 60)} min. On this device the finished video can be at most ${Math.round(cap / 60)} min, so you'll need to cut it down to fit.`;
   }
 
   private attach(file: File): void {
@@ -189,7 +196,11 @@ class App {
       this.attach(file);
       const existing = this.get(key);
       if (existing) {
-        if (existing.needsFile) this.commit({ ...existing, needsFile: false });
+        if (existing.needsFile) {
+          // Restored mid-review: re-read the audio (queued as heavy work) so the settings sliders work again.
+          if (existing.step === "review-cuts" && !this.analyses.has(key)) this.rereads.set(key, { progress: 0 });
+          this.commit({ ...existing, needsFile: false });
+        }
       } else {
         // A key may have been deleted earlier in this session: revive it so the first save isn't dropped.
         this.commit(newJob(file), { revive: true });
@@ -219,6 +230,7 @@ class App {
     this.jobs = this.jobs.filter((j) => j.key !== key);
     this.files.delete(key);
     this.analyses.delete(key);
+    this.rereads.delete(key);
     const url = this.urls.get(key);
     if (url) URL.revokeObjectURL(url);
     this.urls.delete(key);
@@ -245,10 +257,23 @@ class App {
 
   // ---------- scheduler ----------
 
+  /** A re-read is only useful while the job is still in cut review and hasn't been submitted. */
+  private wantsReread(job: Job): boolean {
+    const r = this.rereads.get(job.key);
+    return !!r && !r.error && !job.needsFile && job.step === "review-cuts" && job.pendingHeavy === null && this.files.has(job.key);
+  }
+
   private schedule(): void {
     if (this.running) return;
-    const eligible = this.jobs.filter((j) => !(j.pendingHeavy && !this.runners[j.pendingHeavy]) && !this.isHeld(j));
+    for (const [key, r] of this.rereads) {
+      const j = this.get(key);
+      if (!r.error && (!j || (j.step !== "review-cuts" && !j.needsFile) || j.pendingHeavy !== null)) this.rereads.delete(key);
+    }
+    const eligible = this.jobs.filter((j) => !(j.pendingHeavy && !this.runners[j.pendingHeavy]));
     const next = nextHeavy(eligible);
+    // Heavy work runs one at a time, in queue order; a re-read counts as heavy work.
+    const reread = this.jobs.find((j) => this.wantsReread(j));
+    if (reread && (!next || this.jobs.indexOf(reread) < this.jobs.indexOf(next.job))) return this.runReread(reread);
     if (!next) return;
     const { job, step } = next;
     const file = this.files.get(job.key);
@@ -286,6 +311,57 @@ class App {
       });
   }
 
+  /** Re-reads a restored job's audio without leaving review; then re-proposes only untouched pending cuts. */
+  private runReread(job: Job): void {
+    const key = job.key;
+    const file = this.files.get(key)!;
+    const run: Running = { key, step: "analyzing", ctrl: new AbortController() };
+    this.running = run;
+    const live = () => this.running === run && !run.ctrl.signal.aborted && this.rereads.has(key);
+    const progress = (p: number) => {
+      if (!live()) return;
+      this.rereads.set(key, { progress: p });
+      this.render();
+    };
+    progress(0);
+    analyze(file, progress, run.ctrl.signal)
+      .then(
+        (a) => {
+          if (!live()) return;
+          this.running = null;
+          this.rereads.delete(key);
+          const cur = this.get(key);
+          if (!cur) return;
+          this.analyses.set(key, { db: a.db, windowSec: a.windowSec });
+          if (cur.step !== "review-cuts") return this.render();
+          // Use the job as it is now: the user may have decided more cuts while this ran.
+          const s = cur.settings;
+          const silences = detectSilences(a.db, a.windowSec, { minPause: s.minPause, sensitivity: s.sensitivity });
+          const cuts = reproposeCuts(cur.cuts, silences, a.duration, s.padding);
+          this.commit({ ...cur, duration: a.duration, loudness: a.loudness, cuts });
+        },
+        (err) => {
+          if (!live()) return;
+          this.running = null;
+          this.rereads.set(key, { progress: 0, error: errorText(err) });
+          this.render();
+        },
+      )
+      .finally(() => {
+        if (this.running === run) this.running = null;
+        this.schedule();
+      });
+  }
+
+  /** Why the settings sliders are locked for this job, or null when they work. */
+  private sliderNote(key: string): string | null {
+    if (this.analyses.has(key)) return null;
+    const r = this.rereads.get(key);
+    if (r?.error) return `Couldn't re-read the audio (${r.error}), so settings stay locked. Your cuts and decisions are kept.`;
+    if (r) return `Re-reading audio… ${Math.round(r.progress * 100)}%. Settings unlock when it's done; you can keep reviewing.`;
+    return "Settings are locked: the sound analysis isn't stored on this device. Your cuts and decisions are kept.";
+  }
+
   private async runAnalysis({ job, file, signal, progress }: RunCtx): Promise<Partial<Job>> {
     const a = await analyze(file, progress, signal);
     if (!signal.aborted) this.analyses.set(job.key, { db: a.db, windowSec: a.windowSec });
@@ -317,7 +393,7 @@ class App {
 
   private render(): void {
     this.queue.update(
-      this.jobs.map((job) => ({ job, blocked: this.isHeld(job) ? this.capMessage(job) : null })),
+      this.jobs.map((job) => ({ job })),
       this.selected,
     );
     this.renderEditor();
@@ -405,7 +481,7 @@ class App {
       kind,
       el,
       head: (j) => {
-        status.textContent = jobStatus({ job: j, blocked: this.isHeld(j) ? this.capMessage(j) : null }).text;
+        status.textContent = jobStatus({ job: j }).text;
         moveBtn.hidden = this.jobs.findIndex((x) => x.key === key) <= 0;
         cancelBtn.hidden = j.step !== "transcribing";
       },
@@ -452,15 +528,10 @@ class App {
       const cap = h("div", { class: "notice warn", hidden: true });
       el.append(cap, h("div", { class: "status-panel" }, big, h("div", { class: "bar" }, bar)));
       editor.patch = (j) => {
-        const msg = this.isHeld(j) ? this.capMessage(j) : null;
+        const msg = this.capWarning(j);
         cap.hidden = !msg;
         cap.textContent = msg ?? "";
-        big.textContent =
-          j.step === "analyzing"
-            ? `Analyzing ${Math.round(j.progress * 100)}%`
-            : msg
-              ? "Not started: too long for this browser"
-              : "Queued: waits for the video ahead of it";
+        big.textContent = j.step === "analyzing" ? `Analyzing ${Math.round(j.progress * 100)}%` : "Queued: waits for the video ahead of it";
         bar.style.width = `${Math.round((j.step === "analyzing" ? j.progress : 0) * 100)}%`;
       };
       return editor;
@@ -472,6 +543,7 @@ class App {
       const review = new CutReview(job, {
         update: (j) => this.commit(j),
         analysis: (k) => this.analyses.get(k) ?? null,
+        sliderNote: (k) => this.sliderNote(k),
         capMessage: (j) => this.capMessage(j),
         submit: (k) => this.apply(k, { type: "submitCuts" }),
       }, player);
@@ -498,7 +570,7 @@ class App {
           ? `Transcribing… ${Math.round(j.progress * 100)}%`
           : j.step === "review-captions"
             ? "Captions ready (next step coming soon)"
-            : jobStatus({ job: j, blocked: null }).text;
+            : jobStatus({ job: j }).text;
     };
     return editor;
   }

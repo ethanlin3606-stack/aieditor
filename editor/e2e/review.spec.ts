@@ -46,6 +46,29 @@ test("add gaps.mp4 → 2 cuts; approve/decline; reload + re-add restores them", 
   await expect(cutRows(page).nth(1)).toHaveAttribute("data-state", "declined");
   await expect(page.locator(".summary")).toContainText("9.0 s");
   await expect(page.getByLabel("Padding")).toHaveValue("0");
+
+  // The audio is re-read as queued heavy work; then the sliders unlock without touching decided cuts.
+  await expect(page.getByLabel("Padding")).toBeEnabled({ timeout: 30_000 });
+  await expect(cutRows(page).nth(0)).toHaveAttribute("data-state", "approved");
+  await expect(cutRows(page).nth(1)).toHaveAttribute("data-state", "declined");
+  // Undo the decline (back to an untouched pending proposal), then change padding.
+  await cutRows(page).nth(1).getByRole("button", { name: "Decline" }).click();
+  await expect(cutRows(page).nth(1)).toHaveAttribute("data-state", "pending");
+  await page.getByLabel("Padding").fill("0.2");
+  await expect(cutRows(page).nth(1)).toContainText(/\((1\.0[5-9]|1\.1\d) s\)/); // 1.5 s gap minus 2 × 0.2
+  await expect(cutRows(page).nth(0)).toHaveAttribute("data-state", "approved");
+  await expect(cutRows(page).nth(0)).toContainText(/\((0\.9[5-9]|1\.0[0-5]) s\)/); // decided cut keeps its edges
+  await expect(page.locator(".summary")).toContainText("9.0 s");
+});
+
+test("Approve all leaves declined cuts declined", async ({ page }) => {
+  await open(page);
+  await page.locator("#add-input").setInputFiles(GAPS);
+  await expect(cutRows(page)).toHaveCount(2, { timeout: 60_000 });
+  await cutRows(page).nth(1).getByRole("button", { name: "Decline" }).click();
+  await page.getByRole("button", { name: "Approve all" }).click();
+  await expect(cutRows(page).nth(0)).toHaveAttribute("data-state", "approved");
+  await expect(cutRows(page).nth(1)).toHaveAttribute("data-state", "declined");
 });
 
 test("two files: the second analyzes while the first is in review", async ({ page }) => {
@@ -84,15 +107,17 @@ test("submitting cuts transcribes and reaches captions", async ({ page }) => {
   await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "review-captions");
 });
 
-test("light mode: the output cap is shown on add and heavy work is held", async ({ page }) => {
+test("light mode: an early cap warning on add, analysis still runs, Next is gated on output length", async ({ page }) => {
   await page.addInitScript(() => {
     // No File System Access → light mode (15-minute output cap).
     delete (Window.prototype as { showSaveFilePicker?: unknown }).showSaveFilePicker;
     delete (window as { showSaveFilePicker?: unknown }).showSaveFilePicker;
   });
   await open(page);
-  await page.locator("#add-input").setInputFiles(LONG);
+  await page.locator("#add-input").setInputFiles(LONG); // 40 min, no pauses
+  await expect(page.locator(".editor")).toContainText("This video is 40 min");
+  await expect(page.locator(".editor")).toContainText("you'll need to cut it down to fit");
+  await expect(queueItem(page, "long40.mp4")).toHaveAttribute("data-step", "review-cuts", { timeout: 60_000 });
   await expect(page.locator(".editor")).toContainText("at most 15 minutes");
-  await page.waitForTimeout(1500);
-  await expect(queueItem(page, "long40.mp4")).toHaveAttribute("data-step", "queued");
+  await expect(page.getByRole("button", { name: /Next: captions/ })).toBeDisabled();
 });

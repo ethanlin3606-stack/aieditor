@@ -2,14 +2,13 @@
 import type { Job } from "../core/queue";
 import { h } from "./dom";
 
-export type QueueEntry = { job: Job; blocked: string | null };
+export type QueueEntry = { job: Job };
 
 const pct = (p: number) => `${Math.round(p * 100)}%`;
 
 /** One-line status + whether the job is waiting on the user. */
-export function jobStatus({ job, blocked }: QueueEntry): { text: string; attention: boolean; progress: number | null } {
+export function jobStatus({ job }: QueueEntry): { text: string; attention: boolean; progress: number | null } {
   if (job.needsFile) return { text: "Re-add the file to continue", attention: true, progress: null };
-  if (blocked && job.step === "queued") return { text: "Too long for this browser", attention: true, progress: null };
   switch (job.step) {
     case "queued":
       return { text: "Queued", attention: false, progress: null };
