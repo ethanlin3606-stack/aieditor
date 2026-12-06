@@ -18,6 +18,7 @@ import { detectSilences, silenceAnalysis } from "../core/silence";
 import { transcribe } from "../asr/client";
 import { openInput } from "../media/analyze";
 import { detectCaps } from "../media/caps";
+import { clearTemps, removeTemp, tempFile } from "../media/tempFiles";
 import { analyze, exportVideo, type ExportTarget } from "../media/client";
 import { deleteJob, flushSaves, loadJobs, onSaveError, saveJob } from "../store/db";
 import { CaptionReview, trackAsr, type AsrState } from "./captionReview";
@@ -136,6 +137,12 @@ class App {
     onSaveError((err) => this.banner(`Your changes couldn't be saved on this device: ${errorText(err)}`));
     const flush = () => void flushSaves().catch(() => undefined); // failures are reported via onSaveError
     window.addEventListener("pagehide", flush);
+    // Light-mode exports live in OPFS until shared; one only downloaded is removed when the page goes
+    // (best effort) or, failing that, at the next start.
+    window.addEventListener("pagehide", () => {
+      for (const r of this.results.values()) if (r.kind === "buffer" && r.temp) void removeTemp(r.temp);
+    });
+    void clearTemps();
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "hidden") flush();
     });
@@ -348,8 +355,20 @@ class App {
 
   private dropResult(key: string): void {
     const r = this.results.get(key);
-    if (r?.kind === "buffer") URL.revokeObjectURL(r.url);
+    if (r?.kind === "buffer") {
+      URL.revokeObjectURL(r.url);
+      if (r.temp) void removeTemp(r.temp);
+    }
     this.results.delete(key);
+  }
+
+  /** The share sheet took the exported file: remove its temporary copy. */
+  private shared(key: string): void {
+    const r = this.results.get(key);
+    if (r?.kind !== "buffer" || !r.temp) return;
+    this.dropResult(key);
+    this.results.set(key, { kind: "shared", name: r.name });
+    this.render();
   }
 
   private openNext(key: string): void {
@@ -530,14 +549,27 @@ class App {
         this.exportReqs.delete(job.key);
         throw new Error(`${errorText(err)} The unfinished file was removed.`);
       }
+      // The worker removes its temp file on cancel/failure; this covers a crashed worker.
+      if (target.kind === "opfs") void removeTemp(target.name);
       throw err;
     }
-    if (signal.aborted) return {};
+    if (signal.aborted) {
+      if (target.kind === "opfs") void removeTemp(target.name);
+      return {};
+    }
     this.exportReqs.delete(job.key);
     this.dropResult(job.key);
-    if (target.kind === "file") this.results.set(job.key, { kind: "file", name });
-    else if (blob) this.results.set(job.key, { kind: "buffer", name, blob, url: URL.createObjectURL(blob) });
-    else throw new Error("The export produced no file.");
+    if (target.kind === "file") {
+      this.results.set(job.key, { kind: "file", name });
+    } else if (blob) {
+      // In memory: a "buffer" target, or OPFS couldn't be opened in the worker.
+      this.results.set(job.key, { kind: "buffer", name, blob, url: URL.createObjectURL(blob) });
+    } else if (target.kind === "opfs") {
+      const file = await tempFile(target.name); // on disk: sharing/downloading it doesn't load it into memory
+      this.results.set(job.key, { kind: "buffer", name, blob: file, url: URL.createObjectURL(file), temp: target.name });
+    } else {
+      throw new Error("The export produced no file.");
+    }
     return {};
   }
 
@@ -700,6 +732,7 @@ class App {
         cancel: (k) => this.cancelExport(k),
         next: (k) => nextNeedingUser(this.jobs, k),
         open: (k) => this.openNext(k),
+        shared: (k) => this.shared(k),
       });
       el.append(view.el);
       editor.patch = (j) =>

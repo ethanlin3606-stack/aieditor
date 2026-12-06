@@ -21,9 +21,15 @@ import { loadCaptionFont } from "../ui/captionFont";
 import { drawCaption } from "../ui/drawCaption";
 import { openInput, readPlanes, throttle, type Progress } from "./analyze";
 import { RangeAudio } from "./stream";
+import { removeTemp, tempHandle } from "./tempFiles";
 
 export type ExportOpts = { cuts: Cut[]; duration: number; lines: CaptionLine[]; style: CaptionStyle; mode: Mode };
-export type ExportTarget = { kind: "file"; handle: FileSystemFileHandle } | { kind: "buffer" };
+/**
+ * file: a file the user picked (full mode). opfs: a temp file in the origin-private file system, so the
+ * output streams to disk, not memory (light mode; read back with tempFile()). buffer: built in memory,
+ * only where OPFS is missing.
+ */
+export type ExportTarget = { kind: "file"; handle: FileSystemFileHandle } | { kind: "opfs"; name: string } | { kind: "buffer" };
 
 const FADE_SEC = 0.01;
 /** How far (output seconds) audio may run ahead of video, so the muxer never buffers much. */
@@ -55,6 +61,58 @@ class FileSink {
   async abort() {
     this.aborted = true;
     await this.writer.abort().catch(() => {});
+  }
+}
+
+type SyncAccessHandle = {
+  write(data: Uint8Array, opts: { at: number }): number;
+  truncate(size: number): void;
+  flush(): void;
+  close(): void;
+};
+
+/**
+ * Streams the output into an OPFS temp file through a sync access handle (workers only; supported by
+ * Chrome, Safari and Firefox), so memory stays flat however long the export. Cancel/failure removes it.
+ */
+class OpfsSink {
+  readonly writable: WritableStream<StreamTargetChunk>;
+  private open = true;
+
+  private constructor(
+    private readonly name: string,
+    private readonly access: SyncAccessHandle,
+  ) {
+    this.writable = new WritableStream<StreamTargetChunk>({
+      write: async (chunk) => {
+        // Older Safari returned promises from these methods; awaiting a number is harmless.
+        const n = await this.access.write(chunk.data, { at: chunk.position });
+        if (n !== chunk.data.byteLength) throw new Error("Couldn't write the video to this device's storage (is it full?).");
+      },
+      close: async () => {
+        await this.access.flush();
+        await this.close();
+      },
+      abort: () => this.discard(),
+    });
+  }
+
+  static async open(name: string): Promise<OpfsSink> {
+    const handle = (await tempHandle(name)) as FileSystemFileHandle & { createSyncAccessHandle(): Promise<SyncAccessHandle> };
+    const access = await handle.createSyncAccessHandle();
+    await access.truncate(0);
+    return new OpfsSink(name, access);
+  }
+
+  private async close() {
+    if (!this.open) return;
+    this.open = false;
+    await this.access.close();
+  }
+
+  async discard() {
+    await this.close().catch(() => {});
+    await removeTemp(this.name);
   }
 }
 
@@ -94,6 +152,7 @@ export async function exportVideo(
 
   const input = openInput(file);
   let fileSink: FileSink | null = null;
+  let opfsSink: OpfsSink | null = null;
   let output: Output | null = null;
   // The lines that are on screen somewhere in the output (the rest lie wholly inside cuts).
   const captions = linesForOutput(opts.lines, opts.cuts, opts.duration).map((c) => c.line);
@@ -112,11 +171,16 @@ export async function exportVideo(
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("No 2D canvas context.");
 
-    const bufferTarget = target.kind === "buffer" ? new BufferTarget() : null;
     if (target.kind === "file") fileSink = new FileSink(await target.handle.createWritable());
+    if (target.kind === "opfs") {
+      // Falls back to memory only when OPFS can't be opened here (e.g. some private browsing modes).
+      opfsSink = await OpfsSink.open(target.name).catch((err: unknown) => (console.warn("OPFS unavailable; exporting to memory", err), null));
+    }
+    const sink = fileSink ?? opfsSink;
+    const bufferTarget = sink ? null : new BufferTarget();
     output = new Output({
       format: mode.container === "mp4" ? new Mp4OutputFormat() : new WebMOutputFormat(),
-      target: bufferTarget ?? new StreamTarget(fileSink!.writable, { chunked: true }),
+      target: bufferTarget ?? new StreamTarget(sink!.writable, { chunked: true }),
     });
     const videoSource = new CanvasSource(canvas, { codec: mode.videoCodec, quality: QUALITY_HIGH });
     output.addVideoTrack(videoSource);
@@ -176,6 +240,7 @@ export async function exportVideo(
   } catch (e) {
     if (fileSink) await fileSink.abort();
     await output?.cancel().catch(() => {});
+    if (opfsSink) await opfsSink.discard();
     if (target.kind === "file") await removeIfEmpty(target.handle);
     throw signal?.aborted ? abortError() : e;
   } finally {

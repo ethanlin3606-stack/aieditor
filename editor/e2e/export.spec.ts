@@ -92,6 +92,25 @@ const injectWords = (page: Page) =>
     (globalThis as { __FAKE_ASR__?: unknown }).__FAKE_ASR__ = words;
   }, WORDS);
 
+/** The app's temporary export files in the origin-private file system (light mode), name → size. */
+const temps = (page: Page) =>
+  page.evaluate(async () => {
+    const out: Record<string, number> = {};
+    try {
+      const dir = (await (await navigator.storage.getDirectory()).getDirectoryHandle("cutter-exports")) as unknown as AsyncIterable<[string, FileSystemFileHandle]>;
+      for await (const [name, h] of dir) out[name] = (await h.getFile()).size;
+    } catch {
+      // no directory: no temp files
+    }
+    return out;
+  });
+
+const noFileSystemAccess = (page: Page) =>
+  page.addInitScript(() => {
+    delete (Window.prototype as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+    delete (window as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+  });
+
 test.describe("desktop", () => {
   test("captions → edit → export → done; output matches the kept time; next video opens", async ({ page }) => {
     await injectWords(page);
@@ -323,16 +342,23 @@ test.describe("phone (Pixel 7, light mode)", () => {
   const { defaultBrowserType: _, ...pixel7 } = devices["Pixel 7"]; // chromium anyway; can't be set per group
   test.use({ ...pixel7, deviceScaleFactor: 1 });
 
-  test("top tabs, 40-min cap message, export to memory then the share sheet", async ({ page }) => {
+  test("top tabs, 40-min cap message, export streamed into OPFS then the share sheet; the temp file is removed", async ({ page }) => {
     await injectWords(page);
     await page.addInitScript(() => {
       // Phone browsers have no File System Access (→ light mode); capture what the share sheet gets.
       delete (Window.prototype as { showSaveFilePicker?: unknown }).showSaveFilePicker;
       delete (window as { showSaveFilePicker?: unknown }).showSaveFilePicker;
-      const w = window as unknown as { __shared?: File[] };
+      const w = window as unknown as { __shared?: { name: string; type: string; base64: string } };
       Object.assign(navigator, {
         canShare: (d: { files?: File[] }) => !!d.files?.length,
-        share: async (d: { files: File[] }) => void (w.__shared = d.files),
+        // Like a real share target, read the file before the share resolves.
+        share: async (d: { files: File[] }) => {
+          const f = d.files[0];
+          const bytes = new Uint8Array(await f.arrayBuffer());
+          let s = "";
+          for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+          w.__shared = { name: f.name, type: f.type, base64: btoa(s) };
+        },
       });
     });
     await open(page);
@@ -356,18 +382,43 @@ test.describe("phone (Pixel 7, light mode)", () => {
       expect(Math.min(box.width, box.height), await b.innerText()).toBeGreaterThanOrEqual(44);
     }
     await page.getByRole("button", { name: "Export with captions →" }).click();
+    await expect(page.locator(".export-panel")).toContainText("the file is written to this browser's storage");
     await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "done", { timeout: 90_000 });
     const kept = await keptTime(page);
+    // The output went to disk (OPFS), not into an in-memory buffer.
+    const written = Object.values(await temps(page));
+    expect(written).toHaveLength(1);
+    expect(written[0]).toBeGreaterThan(10_000);
     await page.getByRole("button", { name: "Save or share video" }).click();
-    const shared = await page.evaluate(async () => {
-      const f = (window as unknown as { __shared?: File[] }).__shared?.[0];
-      if (!f) return null;
-      const bytes = new Uint8Array(await f.arrayBuffer());
-      let s = "";
-      for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-      return { name: f.name, type: f.type, base64: btoa(s) };
-    });
+    await expect(page.locator(".export-panel")).toContainText("The temporary copy on this device was removed.");
+    const shared = await page.evaluate(() => (window as unknown as { __shared?: { name: string; type: string; base64: string } }).__shared);
     expect(shared?.name).toBe(`gaps-cut.${mode.container}`);
     expectOutput(Buffer.from(shared!.base64, "base64"), mode, kept);
+    expect(await temps(page)).toEqual({});
+  });
+
+  test("light mode: a cancelled export leaves no temp file; leftovers are cleared at startup", async ({ page }) => {
+    await injectWords(page);
+    await noFileSystemAccess(page);
+    await open(page);
+    // A leftover from an earlier visit (e.g. the tab was closed mid-export).
+    await page.evaluate(async () => {
+      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle("cutter-exports", { create: true });
+      const w = await (await dir.getFileHandle("old.webm", { create: true })).createWritable();
+      await w.write(new Uint8Array(1000));
+      await w.close();
+    });
+    expect(Object.keys(await temps(page))).toEqual(["old.webm"]);
+    await page.reload();
+    await expect(page.locator("#app[data-ready]")).toBeAttached();
+    await expect.poll(() => temps(page)).toEqual({});
+
+    await page.locator("#add-input").setInputFiles(GAPS);
+    await toCaptions(page);
+    await page.getByRole("button", { name: "Export with captions →" }).click();
+    await expect(page.locator(".export-panel")).toContainText("the file is written to this browser's storage");
+    await page.getByRole("button", { name: "Cancel export" }).click();
+    await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "review-captions");
+    await expect.poll(() => temps(page)).toEqual({});
   });
 });

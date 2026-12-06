@@ -10,7 +10,7 @@ A web page that removes the silent pauses from talking videos.
 ## Which browsers work
 
 - **Full mode:** desktop Chrome and Edge (they can save big files straight to disk). Long videos are fine.
-- **Light mode:** other browsers, including Safari, Firefox and phones. The finished video is built in memory, so the **output is capped at 15 minutes**. The page warns you as soon as you add a longer video, and you can cut it down to fit.
+- **Light mode:** other browsers, including Safari, Firefox and phones. The finished video is written to the browser's private storage (in memory only where that is missing) and then offered through Save/Share; the temporary copy is removed after sharing. The **output is capped at 15 minutes**. The page warns you as soon as you add a longer video, and you can cut it down to fit.
 
 ## First caption run
 

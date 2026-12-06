@@ -4,10 +4,17 @@ import type { Mode } from "../core/capabilities";
 import { outputDuration } from "../core/cuts";
 import type { Job } from "../core/queue";
 import type { ExportTarget } from "../media/client";
+import { opfsSupported, tempName } from "../media/tempFiles";
 import { fmtDur, h } from "./dom";
 
-/** A finished export: written to a file the user picked, or held in memory to share/download. */
-export type ExportResult = { kind: "file"; name: string } | { kind: "buffer"; name: string; blob: Blob; url: string };
+/**
+ * A finished export: written to a file the user picked; or ready to share/download ("buffer": a File in
+ * OPFS when `temp` names it, else an in-memory Blob); or already shared (its temp file removed).
+ */
+export type ExportResult =
+  | { kind: "file"; name: string }
+  | { kind: "buffer"; name: string; blob: Blob; url: string; temp?: string }
+  | { kind: "shared"; name: string };
 
 export type ExportHost = {
   /** Stops a running export (the job returns to caption review) or takes a waiting one out of line. */
@@ -15,6 +22,8 @@ export type ExportHost = {
   /** The next job that waits on the user, if any. */
   next(key: string): Job | null;
   open(key: string): void;
+  /** The share sheet took the file: its temporary copy can go. */
+  shared(key: string): void;
 };
 
 /** "talk.mov" → "talk-cut.mp4". */
@@ -43,7 +52,9 @@ type SavePicker = (opts: {
  */
 export async function pickTarget(mode: Mode, name: string): Promise<ExportTarget | null> {
   const picker = (window as unknown as { showSaveFilePicker?: SavePicker }).showSaveFilePicker;
-  if (mode.kind !== "full" || !picker || forceBuffer()) return { kind: "buffer" };
+  if (forceBuffer()) return { kind: "buffer" };
+  // Light mode: stream into a temp file on disk (OPFS); memory only where the browser has no OPFS.
+  if (mode.kind !== "full" || !picker) return opfsSupported() ? { kind: "opfs", name: tempName(mode.container) } : { kind: "buffer" };
   const mime = mode.container === "mp4" ? "video/mp4" : "video/webm";
   try {
     const handle = await picker.call(window, {
@@ -117,10 +128,13 @@ export class ExportView {
       const left = info.startedAt === null ? null : timeLeft((performance.now() - info.startedAt) / 1000, job.progress);
       detail = left === null ? "Estimating time left…" : `About ${fmtDur(Math.ceil(left))} left`;
       if (info.target === "buffer") detail += " · the file is built in this browser's memory";
+      if (info.target === "opfs") detail += " · the file is written to this browser's storage";
     } else if (!done) {
       detail = "Starts when the video ahead of it has finished its step.";
     } else if (info.result?.kind === "file") {
       detail = `Saved as “${info.result.name}”.`;
+    } else if (info.result?.kind === "shared") {
+      detail = `Shared “${info.result.name}”. The temporary copy on this device was removed.`;
     } else if (!info.result) {
       detail = "This export finished before the page was reloaded.";
     } else {
@@ -154,7 +168,7 @@ export class ExportView {
         class: "primary",
         onclick: () => {
           error.hidden = true;
-          nav.share({ files: [file], title: r.name }).catch((err: unknown) => {
+          nav.share({ files: [file], title: r.name }).then(() => this.host.shared(this.key), (err: unknown) => {
             if (err instanceof DOMException && err.name === "AbortError") return; // the user closed the sheet
             error.textContent = "Sharing didn't work. Use the download link instead.";
             error.hidden = false;

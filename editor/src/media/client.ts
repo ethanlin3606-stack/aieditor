@@ -74,8 +74,10 @@ export function pcm16k(file: Blob, start: number, end: number, signal?: AbortSig
 }
 
 /**
- * Exports the edited video. Resolves with the Blob for a "buffer" target, or nothing for a "file" target
- * (written straight to the handle). Rejects with a DOMException "AbortError" when `signal` aborts.
+ * Exports the edited video. Resolves with the Blob for a "buffer" target (or an "opfs" target whose temp
+ * file couldn't be opened), or nothing for a "file" target (written straight to the handle) and an "opfs"
+ * target (written to the temp file; read it with tempFile()). Rejects with a DOMException "AbortError"
+ * when `signal` aborts; an aborted or failed export leaves no file behind.
  */
 export function exportVideo(
   file: Blob,
