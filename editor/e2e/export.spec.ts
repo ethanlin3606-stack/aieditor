@@ -203,6 +203,39 @@ test.describe("desktop", () => {
     }, name);
     expectOutput(Buffer.from(bytes, "base64"), mode, await keptTime(page));
   });
+
+  test("full mode: Retry after a failed file export goes back to captions to pick a new file", async ({ page }) => {
+    await injectWords(page);
+    await page.addInitScript(() => {
+      // The first picked file is held open with an exclusive lock, so the export can't open it and fails.
+      const w = window as unknown as { __picks: number; showSaveFilePicker: unknown };
+      w.__picks = 0;
+      w.showSaveFilePicker = async (o: { suggestedName: string }) => {
+        const n = ++w.__picks;
+        const dir = await navigator.storage.getDirectory();
+        const handle = await dir.getFileHandle(`${n}-${o.suggestedName}`, { create: true });
+        if (n === 1) (w as unknown as { __lock: unknown }).__lock = await (handle as unknown as { createWritable(o: object): Promise<unknown> }).createWritable({ mode: "exclusive" });
+        return handle;
+      };
+    });
+    await open(page);
+    const mode = await appMode(page);
+    await page.locator("#add-input").setInputFiles(GAPS);
+    await toCaptions(page);
+
+    await page.getByRole("button", { name: "Export with captions →" }).click();
+    await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "failed", { timeout: 60_000 });
+    await expect(page.locator(".editor")).toContainText("The unfinished file was removed.");
+    await page.getByRole("button", { name: "Retry", exact: true }).click();
+    // The old destination is gone: back to captions (lines kept), not another doomed run.
+    await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "review-captions");
+    await expect(captionInputs(page)).toHaveCount(3);
+
+    await page.getByRole("button", { name: "Export with captions →" }).click();
+    await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "done", { timeout: 60_000 });
+    await expect(page.locator(".export-panel")).toContainText(`Saved as “2-gaps-cut.${mode.container}”.`);
+    expect(await page.evaluate(() => (window as unknown as { __picks: number }).__picks)).toBe(2);
+  });
 });
 
 test.describe("phone (Pixel 7, light mode)", () => {

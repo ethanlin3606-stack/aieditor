@@ -276,7 +276,7 @@ class App {
   private retry(key: string): void {
     this.apply(key, { type: "retry" });
     const job = this.get(key);
-    // Retrying an export whose destination was lost (reload): back to captions to pick it again.
+    // An export with no destination (lost on reload, or a file export that failed): back to captions to pick one.
     if (job?.pendingHeavy === "exporting" && !this.exportReqs.has(key)) this.commit({ ...job, pendingHeavy: null });
   }
 
@@ -484,6 +484,9 @@ class App {
         // Reported once the worker has stopped, so "removed" is true when it is said.
         this.showFlash(`Export of “${job.name}” cancelled.${target.kind === "file" ? " The unfinished file was removed." : ""}`);
       } else if (target.kind === "file") {
+        // That file was removed (or can't be opened): Retry must not reuse the handle. Without a request,
+        // retry() sends the job back to captions, where the next Export click picks a file again.
+        this.exportReqs.delete(job.key);
         throw new Error(`${errorText(err)} The unfinished file was removed.`);
       }
       throw err;
