@@ -1,0 +1,170 @@
+import { outputDuration, type Cut } from "./cuts";
+import { groupWords, splitAtCuts, type CaptionLine, type Word } from "./captions";
+
+export type Step =
+  | "queued"
+  | "analyzing"
+  | "review-cuts"
+  | "transcribing"
+  | "review-captions"
+  | "exporting"
+  | "done"
+  | "failed";
+export type HeavyStep = "analyzing" | "transcribing" | "exporting";
+
+export type CaptionStyle = {
+  preset: "bold-pop" | "highlight" | "clean";
+  size: number; // % of height
+  y: number; // 0..1
+  color: string;
+  accent: string;
+};
+
+export type Job = {
+  key: string;
+  name: string;
+  size: number;
+  step: Step;
+  /** Heavy step this job is ready to run next (set on creation / after user submits a review). */
+  pendingHeavy: HeavyStep | null;
+  /** Heavy step that was running when the job failed, so retry can resume it. */
+  failedStep?: HeavyStep;
+  progress: number;
+  error?: string;
+  duration?: number;
+  /** False when analysis found no (decodable) audio track: nothing to cut or caption. Unset before analysis. */
+  hasAudio?: boolean;
+  settings: { minPause: number; padding: number; sensitivity: number };
+  cuts: Cut[];
+  loudness?: number[];
+  words?: Word[];
+  lines?: CaptionLine[];
+  style: CaptionStyle;
+  needsFile: boolean;
+};
+
+export type JobEvent =
+  | { type: "start" }
+  | { type: "progress"; p: number }
+  | { type: "finish"; payload: Partial<Job> }
+  | { type: "fail"; message: string }
+  | { type: "cancel" }
+  | { type: "submitCuts" }
+  | { type: "backToCuts" }
+  | { type: "submitCaptions" }
+  | { type: "skipCaptions" }
+  | { type: "retry" };
+
+type FileId = { name: string; size: number; lastModified: number };
+
+export const jobKey = (f: FileId): string => `${f.name}|${f.size}|${f.lastModified}`;
+
+/**
+ * A re-added file with no exactly matching saved job: the one job still waiting for its file
+ * (needsFile) with the same name and size, or null (none, or more than one). Phone pickers often give
+ * a file a new lastModified on every pick, so the exact key never matches there. The caller asks the
+ * user before reusing it, so a different file with the same name and size never inherits work silently.
+ */
+export function restoreCandidate(jobs: Job[], f: FileId): Job | null {
+  if (jobs.some((j) => j.key === jobKey(f))) return null;
+  const same = jobs.filter((j) => j.needsFile && j.name === f.name && j.size === f.size);
+  return same.length === 1 ? same[0] : null;
+}
+
+/** The job's saved work under the new file's key. */
+export function rekey(job: Job, f: FileId): Job {
+  return { ...job, key: jobKey(f) };
+}
+
+export function newJob(f: FileId): Job {
+  return {
+    key: jobKey(f),
+    name: f.name,
+    size: f.size,
+    step: "queued",
+    pendingHeavy: "analyzing",
+    progress: 0,
+    settings: { minPause: 0.5, padding: 0.1, sensitivity: 0.5 },
+    cuts: [],
+    style: { preset: "bold-pop", size: 7, y: 0.8, color: "#ffffff", accent: "#ffd400" },
+    needsFile: false,
+  };
+}
+
+const HEAVY: HeavyStep[] = ["analyzing", "transcribing", "exporting"];
+export const isHeavy = (s: Step): s is HeavyStep => (HEAVY as Step[]).includes(s);
+
+/** The (non-heavy) step a job sits in before a given heavy step runs. */
+export const stepBefore: Record<HeavyStep, Step> = {
+  analyzing: "queued",
+  transcribing: "review-cuts",
+  exporting: "review-captions",
+};
+
+export function nextHeavy(jobs: Job[]): { job: Job; step: HeavyStep } | null {
+  if (jobs.some((j) => isHeavy(j.step))) return null;
+  for (const job of jobs) if (job.pendingHeavy && !job.needsFile) return { job, step: job.pendingHeavy };
+  return null;
+}
+
+/** True once analysed with every part cut: there is nothing to caption or export. */
+export function nothingToExport(job: Job): boolean {
+  return job.duration !== undefined && outputDuration(job.cuts, job.duration) <= 0;
+}
+
+const bad = (job: Job, ev: string): never => {
+  throw new Error(`Invalid transition: cannot ${ev} a job in step "${job.step}"`);
+};
+
+export function advance(job: Job, event: JobEvent): Job {
+  const ev = event.type;
+  switch (event.type) {
+    case "start": {
+      const next = job.pendingHeavy;
+      const okFrom = next === "exporting" ? job.step === "review-captions" || job.step === "review-cuts" : next && job.step === stepBefore[next];
+      if (!next || !okFrom) return bad(job, ev);
+      return { ...job, step: next, pendingHeavy: null, progress: 0, error: undefined };
+    }
+    case "progress":
+      if (!isHeavy(job.step)) return bad(job, ev);
+      return { ...job, progress: Math.min(1, Math.max(0, event.p)) };
+    case "finish": {
+      const merged = { ...job, ...event.payload, progress: 0, pendingHeavy: null };
+      if (job.step === "analyzing") return { ...merged, step: "review-cuts" };
+      if (job.step === "transcribing") return { ...merged, step: "review-captions" };
+      if (job.step === "exporting") return { ...merged, step: "done", progress: 1 };
+      return bad(job, ev);
+    }
+    case "fail":
+      if (!isHeavy(job.step)) return bad(job, ev);
+      return { ...job, step: "failed", failedStep: job.step, error: event.message, pendingHeavy: null };
+    case "cancel":
+      if (job.step === "analyzing") return { ...job, step: "queued", pendingHeavy: "analyzing", progress: 0 };
+      if (job.step === "transcribing") return { ...job, step: "review-cuts", pendingHeavy: null, progress: 0 };
+      if (job.step === "exporting") return { ...job, step: "review-captions", pendingHeavy: null, progress: 0, error: undefined };
+      return bad(job, ev);
+    case "submitCuts":
+      if (job.step !== "review-cuts" || job.hasAudio === false || nothingToExport(job)) return bad(job, ev);
+      // Already transcribed (back from captions): the words cover the whole original timeline, so no
+      // re-transcribe; lines that now cross a cut are split there, the rest keep their edits.
+      if (job.words) {
+        const lines = job.lines ? splitAtCuts(job.lines, job.cuts) : groupWords(job.words, job.cuts);
+        return { ...job, step: "review-captions", pendingHeavy: null, lines };
+      }
+      return { ...job, pendingHeavy: "transcribing" };
+    case "backToCuts":
+      if (job.step !== "review-captions") return bad(job, ev);
+      return { ...job, step: "review-cuts", pendingHeavy: null };
+    case "submitCaptions":
+      if (job.step !== "review-captions" || nothingToExport(job)) return bad(job, ev);
+      return { ...job, pendingHeavy: "exporting" };
+    case "skipCaptions":
+      if (job.step !== "review-cuts" || nothingToExport(job)) return bad(job, ev);
+      // Caption lines from an earlier pass (back from captions) are kept, unused, for a later return.
+      return { ...job, lines: job.lines ?? [], pendingHeavy: "exporting" };
+    case "retry": {
+      if (job.step !== "failed" || !job.failedStep) return bad(job, ev);
+      return { ...job, step: stepBefore[job.failedStep], pendingHeavy: job.failedStep, failedStep: undefined, error: undefined, progress: 0 };
+    }
+  }
+}
