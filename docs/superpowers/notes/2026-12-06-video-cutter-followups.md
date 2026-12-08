@@ -64,3 +64,16 @@ _Collected from the build log on 2026-12-06. None of these block use; they are p
 - Final: pending slider value lost if job switched within one frame
 - Final: media worker not terminated on crash (OPFS handle may stay open)
 - Final: deploy does not wait on real-model job
+
+## 2026-12-08 follow-up (3-second rule + caption decoding fix)
+
+Decisions:
+- Cuts are only suggested after 3 s without sound (Min pause default 3.0 s, padding 0.25 s). Once captions exist, a cut survives where the gap between words is at least 2.5 s (3 s minus the padding on each side), which tolerates Whisper's word timings spilling slightly into a pause. If that's wrong, real short pauses can still be cut.
+- Captioning reads a 16 kHz audio copy saved during analysis (about 2 MB per minute, in the browser's private storage) instead of decoding the video again. It is kept while any part failed, so Retry never re-decodes.
+
+Deferred:
+- The "approved cuts were shortened" notice is not saved across a reload.
+- A word with a bogus very long end time slows the guard (still milliseconds).
+- Dragging an edge scans every word on each move (fine at an hour of video).
+- Two tabs removing the same audio copy at once can leave a file until the 24 h clean-up.
+- Videos analysed before this update have no audio copy and still decode; re-adding the file creates one.
