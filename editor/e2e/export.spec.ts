@@ -246,6 +246,25 @@ test.describe("desktop", () => {
     await expect(cutRows(page).nth(0).locator(".cut-label")).toContainText("–0:03.30");
   });
 
+  test("word guard: an approved cut with speech in it is shortened, and the captions screen says so", async ({ page }) => {
+    // A word inside the approved 6.0–7.5 cut (with padding 0, the cut is the whole gap).
+    await page.addInitScript((words) => {
+      (globalThis as { __FAKE_ASR__?: unknown }).__FAKE_ASR__ = [...words, { text: "um", start: 6.9, end: 7.1 }];
+    }, WORDS);
+    await open(page);
+    await page.locator("#add-input").setInputFiles(GAPS);
+    await shortPauses(page);
+    await page.getByRole("button", { name: "Approve all" }).click();
+    await page.getByRole("button", { name: /Next: captions/ }).click();
+    await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "review-captions", { timeout: 30_000 });
+    await expect(page.locator(".guard-note")).toHaveText("1 cut you approved or adjusted was shortened or removed because speech was found there.");
+    // Shown on that screen only: gone on the next one.
+    await page.getByRole("button", { name: "← Back to cuts" }).click();
+    await expect(page.locator(".guard-note")).toBeHidden();
+    await expect(cutRows(page)).toHaveCount(2);
+    await expect(cutRows(page).nth(1).locator(".cut-label")).toContainText(/0:06\.0\d–0:06\.90/); // the gap's start (to the analysis grid) up to "um"
+  });
+
   test("a video without sound says so, skips captions (no model) and exports", async ({ page, context }) => {
     const requests: string[] = [];
     context.on("request", (r) => requests.push(r.url()));

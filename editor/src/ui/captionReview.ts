@@ -58,7 +58,7 @@ function clock(sec: number, up = false): string {
 
 /** The note for a stretch of audio that couldn't be transcribed (it gets no captions). */
 export function skippedText(r: Range): string {
-  return `No captions for ${clock(r.start)}–${clock(r.end, true)} (couldn't read the audio there).`;
+  return `No captions for ${clock(r.start)}–${clock(r.end, true)} (that part couldn't be transcribed).`;
 }
 
 type Preset = CaptionStyle["preset"];

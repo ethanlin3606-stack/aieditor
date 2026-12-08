@@ -42,8 +42,8 @@ describe("splitIndex", () => {
 
 describe("skippedText", () => {
   it("names the range in minutes:seconds (start rounded down, end up)", () => {
-    expect(skippedText({ start: 90, end: 120 })).toBe("No captions for 1:30–2:00 (couldn't read the audio there).");
-    expect(skippedText({ start: 29.5, end: 58.5 })).toBe("No captions for 0:29–0:59 (couldn't read the audio there).");
-    expect(skippedText({ start: 3600, end: 3605.2 })).toBe("No captions for 60:00–60:06 (couldn't read the audio there).");
+    expect(skippedText({ start: 90, end: 120 })).toBe("No captions for 1:30–2:00 (that part couldn't be transcribed).");
+    expect(skippedText({ start: 29.5, end: 58.5 })).toBe("No captions for 0:29–0:59 (that part couldn't be transcribed).");
+    expect(skippedText({ start: 3600, end: 3605.2 })).toBe("No captions for 60:00–60:06 (that part couldn't be transcribed).");
   });
 });

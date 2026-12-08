@@ -267,15 +267,45 @@ test("a window that can't be read or transcribed is skipped and reported; the jo
   await expect(queueItem(page, "long40.mp4")).toHaveAttribute("data-step", "review-cuts", { timeout: 60_000 });
   await page.getByRole("button", { name: /Next: captions/ }).click();
   await expect(queueItem(page, "long40.mp4")).toHaveAttribute("data-step", "review-captions", { timeout: 60_000 });
-  await expect(page.locator(".skipped")).toHaveText("No captions for 1:27–1:57 (couldn't read the audio there).");
+  await expect(page.locator(".skipped")).toHaveText("No captions for 1:27–1:57 (that part couldn't be transcribed).");
   const lines = page.locator(".caption-row .cap-text");
   await expect(lines).toHaveCount(2);
   await expect(lines.nth(0)).toHaveValue("early");
   await expect(lines.nth(1)).toHaveValue("later");
 
+  // Parts were skipped: the audio cache stays for a later run (it goes when the job is done or removed).
+  expect(Object.keys(await audioCache(page))).toHaveLength(1);
+
   // Saved with the job: still reported after a reload.
   await page.waitForTimeout(1000);
   await page.reload();
   await page.getByLabel("Re-add long40.mp4").setInputFiles(LONG);
-  await expect(page.locator(".skipped")).toHaveText("No captions for 1:27–1:57 (couldn't read the audio there).");
+  await expect(page.locator(".skipped")).toHaveText("No captions for 1:27–1:57 (that part couldn't be transcribed).");
+});
+
+test("when every window fails the step fails; Retry transcribes again from the audio cache (no decode)", async ({ page }) => {
+  const info: string[] = [];
+  page.on("console", (m) => info.push(m.text()));
+  await page.addInitScript(() => {
+    (globalThis as { __FAKE_ASR_RUN__?: unknown }).__FAKE_ASR_RUN__ = { words: [{ text: "hello", start: 0.2, end: 0.6 }], failWindows: [0] };
+  });
+  await open(page);
+  await page.locator("#add-input").setInputFiles(GAPS); // one 30 s window
+  await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "review-cuts", { timeout: 60_000 });
+  await page.getByRole("button", { name: /Next: captions/ }).click();
+  await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "failed", { timeout: 30_000 });
+  await expect(page.locator(".editor")).toContainText("This step failed: Test: window 0 fails.");
+  expect(Object.keys(await audioCache(page))).toHaveLength(1); // kept for the retry
+
+  // The next run works (e.g. the model or audio problem was passing).
+  await page.evaluate(() => ((globalThis as unknown as { __FAKE_ASR_RUN__: { failWindows: number[] } }).__FAKE_ASR_RUN__.failWindows = []));
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "review-captions", { timeout: 30_000 });
+  await expect(page.locator(".caption-row .cap-text")).toHaveValue("hello");
+  // Both runs read the cache; the video was never decoded again.
+  expect(info.filter((t) => t.startsWith("[asr] audio windows:"))).toEqual([
+    "[asr] audio windows: 1 from the cache, 0 decoded",
+    "[asr] audio windows: 1 from the cache, 0 decoded",
+  ]);
+  await expect.poll(() => audioCache(page)).toEqual({}); // no gaps this time: dropped
 });

@@ -138,17 +138,21 @@ type Span = { start: number; end: number };
 const wordIn = (w: Span, c: Range) => w.start < c.end && Math.max(w.end, w.start) > c.start;
 
 /**
- * The word guard: once a job has words, no cut may cover one. A cut overlapping words is shrunk to its
- * longest word-free piece, with `padding` kept next to each word where it fits (so the piece stays at
- * least `minPause` long), and dropped when that piece is shorter than `minPause`. Cuts touching no word
- * are returned as they are. `words` need not be sorted.
+ * The word guard: once a job has words, no cut may cover one. A cut overlapping words keeps its longest
+ * word-free piece whose pause between neighbouring words (or the start / `duration`) is at least
+ * `minPause`, with `padding` kept next to each word where it fits (the piece keeps at least 0.05 s); it
+ * is dropped when no piece sits in such a pause. Word times spill a little into pauses, so up to
+ * `padding` on each side is tolerated (a word spilling less than the padding doesn't touch the cut at
+ * all, so a little more mustn't drop it). Cuts touching no word are returned as they are (same object).
+ * `words` need not be sorted.
  */
-export function guardWords(cuts: Cut[], words: Span[], minPause: number, padding: number): Cut[] {
+export function guardWords(cuts: Cut[], words: Span[], minPause: number, padding: number, duration = Infinity): Cut[] {
   if (!words.length) return cuts;
   const ws = [...words].sort(byStart);
   // Running max of word ends, so the words touching a cut are found without scanning them all.
   const maxEnd: number[] = [];
   ws.forEach((w, i) => maxEnd.push(Math.max(i ? maxEnd[i - 1] : -Infinity, w.end, w.start)));
+  const minGap = minPause - 2 * padding - EPS;
   const out: Cut[] = [];
   for (const c of cuts) {
     let hi = 0; // becomes the first word starting at or after the cut's end
@@ -159,29 +163,47 @@ export function guardWords(cuts: Cut[], words: Span[], minPause: number, padding
     }
     let first = hi;
     while (first > 0 && maxEnd[first - 1] > c.start) first--;
-    const inside = ws.slice(first, hi).filter((w) => wordIn(w, c));
+    const near = ws.slice(first, hi);
+    const inside = near.filter((w) => wordIn(w, c));
     if (!inside.length) {
       out.push(c);
       continue;
     }
-    type Piece = { start: number; end: number; padStart: boolean; padEnd: boolean };
+    // Where the pause around the cut's own edges begins and ends (the nearest words outside the cut).
+    let before = first > 0 ? maxEnd[first - 1] : 0;
+    for (const w of near) if (!wordIn(w, c)) before = Math.max(before, w.end);
+    const after = hi < ws.length ? ws[hi].start : duration;
+    type Piece = { start: number; end: number; gap: number; padStart: boolean; padEnd: boolean };
     const pieces: Piece[] = [];
     let pos = c.start;
     let afterWord = false;
     for (const w of inside) {
-      pieces.push({ start: pos, end: w.start, padStart: afterWord, padEnd: true });
+      pieces.push({ start: pos, end: w.start, gap: w.start - (afterWord ? pos : before), padStart: afterWord, padEnd: true });
       pos = Math.max(pos, w.end);
       afterWord = true;
     }
-    pieces.push({ start: pos, end: c.end, padStart: true, padEnd: false });
+    pieces.push({ start: pos, end: c.end, gap: after - pos, padStart: true, padEnd: false });
     let best: Piece | null = null;
-    for (const p of pieces) if (p.end - p.start >= minPause - EPS && (!best || p.end - p.start > best.end - best.start)) best = p;
-    if (!best || best.end - best.start < MIN_CUT - EPS) continue;
+    for (const p of pieces) {
+      const len = p.end - p.start;
+      if (p.gap >= minGap && len >= MIN_CUT - EPS && (!best || len > best.end - best.start)) best = p;
+    }
+    if (!best) continue;
     const sides = Number(best.padStart) + Number(best.padEnd);
-    const pad = sides ? Math.max(0, Math.min(padding, (best.end - best.start - minPause) / sides)) : 0;
+    const pad = sides ? Math.max(0, Math.min(padding, (best.end - best.start - MIN_CUT) / sides)) : 0;
     out.push({ ...c, start: best.start + (best.padStart ? pad : 0), end: best.end - (best.padEnd ? pad : 0) });
   }
   return out;
+}
+
+/** How many approved or edited cuts in `before` the guard shortened or removed (for a notice). */
+export function guardChanges(before: Cut[], after: Cut[]): number {
+  const byId = new Map(after.map((c) => [c.id, c]));
+  return before.filter((c) => {
+    if (c.state !== "approved" && !c.edited) return false;
+    const a = byId.get(c.id);
+    return !a || Math.abs(a.start - c.start) > EPS || Math.abs(a.end - c.end) > EPS;
+  }).length;
 }
 
 /**

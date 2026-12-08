@@ -40,6 +40,20 @@ describe("transcribeWindows", () => {
     expect(r.words.map((w) => w.start)).toEqual([59]);
   });
 
+  it("when every non-silent window fails, the run fails (so the job can be retried) instead of succeeding empty", async () => {
+    const broken = async () => {
+      throw new Error("Decoding error.");
+    };
+    await expect(transcribeWindows(70, read, broken)).rejects.toThrow(/Decoding error\./);
+    // A silent window doesn't count as a success.
+    let n = 0;
+    const silentThenFail = async (s: number, e: number) => {
+      if (n++ === 0) return new Float32Array(Math.round((e - s) * 16000));
+      throw new Error("Decoding error.");
+    };
+    await expect(transcribeWindows(70, silentThenFail, recognise)).rejects.toThrow(/Decoding error\./);
+  });
+
   it("an abort is never recorded as skipped: it rejects", async () => {
     const abort = async () => {
       throw new DOMException("Cancelled.", "AbortError");

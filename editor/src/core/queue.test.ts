@@ -154,7 +154,11 @@ describe("back to cuts after captions", () => {
     const back = advance(captions(), { type: "backToCuts" });
     const covering = [{ id: "c", start: 1.2, end: 2, state: "approved" as const, edited: false }];
     const j = advance({ ...back, cuts: covering }, { type: "submitCuts" });
-    expect(j.cuts).toEqual([]); // nothing word-free of at least 3 s is left
+    // The pause after "b" (1.9 to the end, 10 s) qualifies: the cut shrinks to its part after "b",
+    // padding reduced so 0.05 s is left.
+    expect(j.cuts).toHaveLength(1);
+    expect(j.cuts[0].start).toBeCloseTo(1.95);
+    expect(j.cuts[0].end).toBeCloseTo(2);
     expect(j.lines?.map((l) => l.text)).toEqual(["A B"]);
   });
 

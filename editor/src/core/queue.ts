@@ -121,7 +121,7 @@ export function nothingToExport(job: Job): boolean {
  */
 export function withWordGuard(job: Job): Job {
   if (!job.words?.length) return job;
-  const cuts = guardWords(job.cuts, job.words, job.settings.minPause, job.settings.padding);
+  const cuts = guardWords(job.cuts, job.words, job.settings.minPause, job.settings.padding, job.duration);
   return cuts.length === job.cuts.length && cuts.every((c, i) => c === job.cuts[i]) ? job : { ...job, cuts };
 }
 

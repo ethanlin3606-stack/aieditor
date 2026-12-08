@@ -19,7 +19,9 @@ const fatal = (err: unknown) => {
 /**
  * Runs the model over the timeline in 30 s windows (1 s overlap). A window that can't be read or
  * transcribed is skipped: its words are lost, and the time it owned (up to the overlap midpoints) is
- * returned in `skipped`, neighbouring ranges merged. Aborts and WebGPU failures still reject.
+ * returned in `skipped`, neighbouring ranges merged. Aborts and WebGPU failures still reject, and so does
+ * a run where windows failed and none with sound succeeded (nothing was transcribed: the job fails and
+ * can be retried, rather than "succeeding" with no captions).
  */
 export async function transcribeWindows(
   duration: number,
@@ -30,15 +32,21 @@ export async function transcribeWindows(
   const offsets = windowOffsets(duration);
   const windows: { offset: number; words: Word[] }[] = [];
   const skipped: Range[] = [];
+  let succeeded = 0;
+  let lastError: unknown = null;
   onProgress?.(0);
   for (let i = 0; i < offsets.length; i++) {
     const offset = offsets[i];
     let words: Word[] = [];
     try {
       const pcm = await read(offset, Math.min(offset + WINDOW_SEC, duration));
-      if (!isSilentWindow(pcm)) words = await recognise(pcm, { index: i, offset });
+      if (!isSilentWindow(pcm)) {
+        words = await recognise(pcm, { index: i, offset });
+        succeeded++;
+      }
     } catch (err) {
       if (fatal(err)) throw err;
+      lastError = err;
       console.warn(`[asr] skipped the window at ${offset} s:`, err);
       const start = i > 0 ? offset + OVERLAP_SEC / 2 : 0;
       const end = i < offsets.length - 1 ? offsets[i + 1] + OVERLAP_SEC / 2 : duration;
@@ -50,6 +58,7 @@ export async function transcribeWindows(
     windows.push({ offset, words });
     onProgress?.((i + 1) / offsets.length);
   }
+  if (lastError !== null && succeeded === 0) throw lastError;
   return { words: mergeWindows(windows, OVERLAP_SEC), skipped };
 }
 

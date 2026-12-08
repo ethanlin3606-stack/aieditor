@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   proposeCuts, reproposeCuts, setState, setEdges, keptRanges,
-  outputDuration, toOutputTime, toSourceTime, guardWords, clampToWords, type Cut,
+  outputDuration, toOutputTime, toSourceTime, guardWords, guardChanges, clampToWords, type Cut,
 } from "./cuts";
 
 const cut = (id: string, start: number, end: number, state: Cut["state"] = "pending", edited = false): Cut =>
@@ -136,14 +136,43 @@ describe("guardWords", () => {
     expect(c.start).toBeCloseTo(5.65);
     expect(c.end).toBeCloseTo(9.35);
   });
-  it("uses only the padding that fits above the min pause", () => {
-    // piece 5.4–9.6 is 4.2 s; min pause 4 leaves 0.2 s for padding over two word sides: 0.1 each.
+  it("measures the pause between words, not the cut: full padding is kept once the gap qualifies", () => {
+    // gap 5.4–9.6 is 4.2 s ≥ 4: the cut keeps 0.25 s from each word.
     const [c] = guardWords([cut("a", 5, 10)], words, 4, 0.25);
-    expect(c.start).toBeCloseTo(5.5);
-    expect(c.end).toBeCloseTo(9.5);
+    expect(c.start).toBeCloseTo(5.65);
+    expect(c.end).toBeCloseTo(9.35);
   });
-  it("drops a cut whose word-free part is shorter than the min pause", () => {
-    expect(guardWords([cut("a", 0.5, 2.5)], words, 3, 0.25)).toEqual([]);
+  it("reduces padding only so a small piece keeps at least 0.05 s", () => {
+    // piece 5.4–5.6 of the 4.2 s gap: 0.25 s padding would leave nothing; 0.15 s leaves 0.05 s.
+    const [c] = guardWords([cut("a", 4.9, 5.6)], words, 3, 0.25);
+    expect(c.start).toBeCloseTo(5.55);
+    expect(c.end).toBeCloseTo(5.6);
+  });
+  it("drops a cut whose pauses between words are all shorter than the min pause", () => {
+    // pieces 0.5–1 (pause 0–1 from the start of the video) and 1.5–2.2 (pause 0.7 s)
+    expect(guardWords([cut("a", 0.5, 2.5)], [w(1, 1.5), w(2.2, 2.6)], 3, 0.25, 10)).toEqual([]);
+  });
+  it("defaults: a proposed cut in a 3 s pause survives a word ending 50 ms into it (shrunk, not dropped)", () => {
+    // silence 3.0–6.3, proposal 3.25–6.05 (2.8 s, already under the 3 s min pause); "word" spills to 3.3.
+    const spill = [w(2.5, 3.3), w(6.3, 6.8)];
+    const [c] = guardWords([cut("a", 3.25, 6.05)], spill, 3, 0.25, 10);
+    expect(c.start).toBeCloseTo(3.55);
+    expect(c.end).toBeCloseTo(6.05);
+  });
+  it("defaults: a 3.0–6.0 silence, its cut 3.25–5.75 and a word ending at 3.3 (speech again at 6.0): kept and shrunk", () => {
+    // The pause between words is 2.7 s: word times spill, so up to the padding on each side is tolerated
+    // (a word spilling less than the padding wouldn't touch the cut at all).
+    const [c] = guardWords([cut("a", 3.25, 5.75, "approved")], [w(2.5, 3.3), w(6.0, 6.4)], 3, 0.25, 10);
+    expect(c.state).toBe("approved");
+    expect(c.start).toBeCloseTo(3.55);
+    expect(c.end).toBeCloseTo(5.75);
+  });
+  it("defaults: an approved cut with a word inside whose pauses are both under 3 s is removed, and counted", () => {
+    const before = [cut("a", 3.25, 5.75, "approved"), cut("p", 7, 7.5)];
+    // speech 2.5–3.0, a word 4.2–4.6 inside the cut, speech again from 6.0: pauses of 1.2 s and 1.4 s.
+    const after = guardWords(before, [w(2.5, 3.0), w(4.2, 4.6), w(6.0, 6.5)], 3, 0.25, 10);
+    expect(after.map((c) => c.id)).toEqual(["p"]);
+    expect(guardChanges(before, after)).toBe(1);
   });
   it("drops a cut that lies entirely inside a word", () => {
     expect(guardWords([cut("a", 5.1, 5.3)], words, 0.05, 0)).toEqual([]);
@@ -152,6 +181,15 @@ describe("guardWords", () => {
     const [c] = guardWords([cut("a", 2, 9)], [w(3, 3)], 3, 0);
     expect(c.start).toBeCloseTo(3);
     expect(c.end).toBeCloseTo(9);
+  });
+});
+
+describe("guardChanges", () => {
+  it("counts approved or edited cuts the guard shortened or removed; pending untouched ones don't count", () => {
+    const before = [cut("a", 1, 2, "approved"), cut("e", 3, 4, "pending", true), cut("p", 5, 6), cut("k", 7, 8, "approved")];
+    const after = [{ ...before[0], start: 1.2 }, { ...before[2], end: 5.5 }, before[3]];
+    expect(guardChanges(before, after)).toBe(2);
+    expect(guardChanges(before, before)).toBe(0);
   });
 });
 

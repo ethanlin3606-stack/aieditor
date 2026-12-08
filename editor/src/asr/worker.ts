@@ -104,9 +104,11 @@ async function run(req: AsrRequest): Promise<{ words: Word[]; skipped: Range[] }
   // middle, which some browsers can't do) is only the fallback when there is no cache.
   const cache = req.cache ? await openPcmCache(req.cache) : null;
   const reader = windowReader(cache, (start, end) => pcm16k(req.file, start, end));
-  const result = await transcribeWindows(duration, reader.read, recognise, (value) => post({ type: "progress", phase: "transcribe", value }));
-  post({ type: "info", message: `audio windows: ${reader.stats.cached} from the cache, ${reader.stats.decoded} decoded` });
-  return result;
+  try {
+    return await transcribeWindows(duration, reader.read, recognise, (value) => post({ type: "progress", phase: "transcribe", value }));
+  } finally {
+    post({ type: "info", message: `audio windows: ${reader.stats.cached} from the cache, ${reader.stats.decoded} decoded` });
+  }
 }
 
 self.addEventListener("message", (e: MessageEvent<AsrRequest>) => {

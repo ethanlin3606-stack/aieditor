@@ -23,6 +23,13 @@ export type ReviewHost = {
 };
 
 export const NO_AUDIO = "This video has no sound, so there are no pauses to cut and nothing to caption.";
+/** Told on the next screen when the word guard shortened or removed approved or adjusted cuts. */
+export function guardNotice(n: number): string {
+  return n === 1
+    ? "1 cut you approved or adjusted was shortened or removed because speech was found there."
+    : `${n} cuts you approved or adjusted were shortened or removed because speech was found there.`;
+}
+
 export const ALL_CUT = "Everything is cut, so there is nothing to export. Decline or shorten a cut to keep some of the video.";
 
 const NUDGE = 0.05;
