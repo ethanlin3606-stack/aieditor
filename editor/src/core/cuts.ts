@@ -130,3 +130,72 @@ export function toSourceTime(cuts: Cut[], duration: number, outT: number): numbe
   }
   return kept.length ? kept[kept.length - 1].end : 0;
 }
+
+/** A word's time span (core/captions' Word without its text). */
+type Span = { start: number; end: number };
+
+/** Whether a word touches the inside of a cut (a zero-length word counts when strictly inside). */
+const wordIn = (w: Span, c: Range) => w.start < c.end && Math.max(w.end, w.start) > c.start;
+
+/**
+ * The word guard: once a job has words, no cut may cover one. A cut overlapping words is shrunk to its
+ * longest word-free piece, with `padding` kept next to each word where it fits (so the piece stays at
+ * least `minPause` long), and dropped when that piece is shorter than `minPause`. Cuts touching no word
+ * are returned as they are. `words` need not be sorted.
+ */
+export function guardWords(cuts: Cut[], words: Span[], minPause: number, padding: number): Cut[] {
+  if (!words.length) return cuts;
+  const ws = [...words].sort(byStart);
+  // Running max of word ends, so the words touching a cut are found without scanning them all.
+  const maxEnd: number[] = [];
+  ws.forEach((w, i) => maxEnd.push(Math.max(i ? maxEnd[i - 1] : -Infinity, w.end, w.start)));
+  const out: Cut[] = [];
+  for (const c of cuts) {
+    let hi = 0; // becomes the first word starting at or after the cut's end
+    for (let top = ws.length; hi < top; ) {
+      const m = (hi + top) >> 1;
+      if (ws[m].start < c.end) hi = m + 1;
+      else top = m;
+    }
+    let first = hi;
+    while (first > 0 && maxEnd[first - 1] > c.start) first--;
+    const inside = ws.slice(first, hi).filter((w) => wordIn(w, c));
+    if (!inside.length) {
+      out.push(c);
+      continue;
+    }
+    type Piece = { start: number; end: number; padStart: boolean; padEnd: boolean };
+    const pieces: Piece[] = [];
+    let pos = c.start;
+    let afterWord = false;
+    for (const w of inside) {
+      pieces.push({ start: pos, end: w.start, padStart: afterWord, padEnd: true });
+      pos = Math.max(pos, w.end);
+      afterWord = true;
+    }
+    pieces.push({ start: pos, end: c.end, padStart: true, padEnd: false });
+    let best: Piece | null = null;
+    for (const p of pieces) if (p.end - p.start >= minPause - EPS && (!best || p.end - p.start > best.end - best.start)) best = p;
+    if (!best || best.end - best.start < MIN_CUT - EPS) continue;
+    const sides = Number(best.padStart) + Number(best.padEnd);
+    const pad = sides ? Math.max(0, Math.min(padding, (best.end - best.start - minPause) / sides)) : 0;
+    out.push({ ...c, start: best.start + (best.padStart ? pad : 0), end: best.end - (best.padEnd ? pad : 0) });
+  }
+  return out;
+}
+
+/**
+ * Where a dragged or nudged edge of `cut` may go: not past the nearest word on either side of the cut
+ * (its middle decides which side a word is on). `start`/`end` are the wanted edges.
+ */
+export function clampToWords(words: Span[], cut: Range, start: number, end: number): { start: number; end: number } {
+  const mid = (cut.start + cut.end) / 2;
+  let lo = -Infinity;
+  let hi = Infinity;
+  for (const w of words) {
+    if (w.start < mid) lo = Math.max(lo, w.end);
+    else hi = Math.min(hi, w.start);
+  }
+  if (lo >= hi) return { start, end };
+  return { start: Math.max(start, lo), end: Math.min(end, hi) };
+}

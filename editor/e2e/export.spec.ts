@@ -70,10 +70,21 @@ async function open(page: Page) {
   await expect(page.locator("#app[data-ready]")).toBeAttached({ timeout: 30_000 });
 }
 
+/**
+ * gaps.mp4's pauses (1.0 s and 1.5 s) are under the 3 s default min pause: set a 0.5 s min pause (and
+ * the given padding) once analysed, so both gaps are proposed.
+ */
+async function shortPauses(page: Page, padding = "0") {
+  const minPause = page.getByLabel("Min pause");
+  await expect(minPause).toBeEnabled({ timeout: 60_000 });
+  await minPause.fill("0.5");
+  await page.getByLabel("Padding").fill(padding);
+  await expect(cutRows(page)).toHaveCount(2);
+}
+
 /** Approve both gaps with padding 0 (cuts = the silent gaps), submit, and wait for the caption lines. */
 async function toCaptions(page: Page) {
-  await expect(cutRows(page)).toHaveCount(2, { timeout: 60_000 });
-  await page.getByLabel("Padding").fill("0");
+  await shortPauses(page);
   await page.getByRole("button", { name: "Approve all" }).click();
   await page.getByRole("button", { name: /Next: captions/ }).click();
   await expect(captionInputs(page)).toHaveCount(3, { timeout: 30_000 });
@@ -176,11 +187,12 @@ test.describe("desktop", () => {
     await expect(page.getByRole("button", { name: "Open next video in queue" })).toBeDisabled();
   });
   test("← Back to cuts from captions: no re-transcribe; edits kept; a line crossing a new cut is split", async ({ page }) => {
-    // "two three" spans the 2.0–3.0 gap; it is one line while that cut is declined.
+    // "two three" spans the 2.0–3.0 gap (no word inside the cut, which the word guard would forbid);
+    // it is one line while that cut is declined.
     const words = [
       { text: "one", start: 0.2, end: 0.5 },
-      { text: "two", start: 1.6, end: 1.95 },
-      { text: "three", start: 2.3, end: 2.6 },
+      { text: "two", start: 2.0, end: 2.2 },
+      { text: "three", start: 2.8, end: 3.0 },
       { text: "four", start: 3.1, end: 3.4 },
     ];
     await page.addInitScript((w) => {
@@ -190,8 +202,8 @@ test.describe("desktop", () => {
     }, words);
     await open(page);
     await page.locator("#add-input").setInputFiles(GAPS);
-    await expect(cutRows(page)).toHaveCount(2, { timeout: 60_000 });
-    await page.getByLabel("Padding").fill("0");
+    // Padding 0.25 leaves the 2.0–3.0 gap's cut (about 2.25–2.75) clear of "two" and "three".
+    await shortPauses(page, "0.25");
     await cutRows(page).nth(0).getByRole("button", { name: "Decline" }).click();
     await cutRows(page).nth(1).getByRole("button", { name: "Approve" }).click();
     await page.getByRole("button", { name: /Next: captions/ }).click();
@@ -209,6 +221,29 @@ test.describe("desktop", () => {
     await expect(captionInputs(page)).toHaveCount(4);
     expect(await captionInputs(page).evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value))).toEqual(["ONE", "two", "three", "four"]);
     expect(await page.evaluate(() => (globalThis as unknown as { __asrCalls: number }).__asrCalls)).toBe(1);
+  });
+
+  test("word guard: back in cut review, a dragged or nudged edge stops at the nearest word", async ({ page }) => {
+    await injectWords(page);
+    await open(page);
+    await page.locator("#add-input").setInputFiles(GAPS);
+    await toCaptions(page); // cuts 2.0–3.0 and 6.0–7.5; "seven" ends at 4.4
+    await page.getByRole("button", { name: "← Back to cuts" }).click();
+    await expect(cutRows(page)).toHaveCount(2);
+    const box = (await page.locator(".cut-block >> nth=1 >> .handle.start").boundingBox())!;
+    const tl = (await page.locator(".timeline").boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(tl.x + 5, box.y + box.height / 2, { steps: 5 });
+    await page.mouse.up();
+    // Without the guard it would reach 0 and swallow the first cut; it stops after "seven" instead.
+    await expect(cutRows(page)).toHaveCount(2);
+    await expect(cutRows(page).nth(1).locator(".cut-label")).toContainText("0:04.40–");
+    await page.getByRole("button", { name: "Start of cut 2 0.05 s earlier" }).click();
+    await expect(cutRows(page).nth(1).locator(".cut-label")).toContainText("0:04.40–");
+    // The first cut's end can't be nudged into "five" (3.3) either: it stops at 3.30.
+    for (let i = 0; i < 8; i++) await page.getByRole("button", { name: "End of cut 1 0.05 s later" }).click();
+    await expect(cutRows(page).nth(0).locator(".cut-label")).toContainText("–0:03.30");
   });
 
   test("a video without sound says so, skips captions (no model) and exports", async ({ page, context }) => {
@@ -245,8 +280,7 @@ test.describe("desktop", () => {
     await open(page);
     const mode = await appMode(page);
     await page.locator("#add-input").setInputFiles(GAPS);
-    await expect(cutRows(page)).toHaveCount(2, { timeout: 60_000 });
-    await page.getByLabel("Padding").fill("0");
+    await shortPauses(page);
     await page.getByRole("button", { name: "Approve all" }).click();
     await page.getByRole("button", { name: "Skip captions → Export" }).click();
     await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "done", { timeout: 60_000 });

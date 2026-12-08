@@ -1,7 +1,7 @@
 // The app: mode check, queue state, the heavy-step scheduler, autosave wiring and the editor panel.
 import { checkLightCap, decideMode, type Caps, type Mode } from "../core/capabilities";
 import { groupWords } from "../core/captions";
-import { outputDuration, proposeCuts, reproposeCuts } from "../core/cuts";
+import { guardWords, outputDuration, proposeCuts, reproposeCuts } from "../core/cuts";
 import {
   advance,
   jobKey,
@@ -12,6 +12,7 @@ import {
   restoreCandidate,
   type HeavyStep,
   type Job,
+  withWordGuard,
   type JobEvent,
 } from "../core/queue";
 import { detectSilences, silenceAnalysis } from "../core/silence";
@@ -168,6 +169,10 @@ class App {
   /** Replace a job, autosave it, re-render and let the scheduler look for work. */
   private commit(job: Job, opts: { revive?: boolean } = {}): void {
     const i = this.jobs.findIndex((j) => j.key === job.key);
+    const prev = this.jobs[i];
+    // Once there are words, no cut may cover one: checked whenever the cuts, words or settings change
+    // (edits, re-proposals, a re-read), not on every caption keystroke.
+    if (!prev || prev.cuts !== job.cuts || prev.words !== job.words || prev.settings !== job.settings) job = withWordGuard(job);
     if (i < 0) this.jobs.push(job);
     else this.jobs[i] = job;
     saveJob(job, opts);
@@ -523,7 +528,9 @@ class App {
       signal,
     );
     this.asr.delete(job.key);
-    return { words, lines: groupWords(words, job.cuts) };
+    // Entering caption review: no cut may cover a word, and the lines follow the guarded cuts.
+    const cuts = guardWords(job.cuts, words, job.settings.minPause, job.settings.padding);
+    return { words, cuts, lines: groupWords(words, cuts) };
   }
 
   private async runExport({ job, file, signal, progress }: RunCtx): Promise<Partial<Job>> {

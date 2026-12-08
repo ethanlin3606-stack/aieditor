@@ -20,10 +20,22 @@ async function open(page: Page) {
 const queueItem = (page: Page, name: string) => page.locator(".queue-item", { hasText: name });
 const cutRows = (page: Page) => page.locator(".cut-row");
 
+/**
+ * gaps.mp4's pauses (1.0 s and 1.5 s) are under the 3 s default min pause, so these tests set the
+ * settings they rely on: 0.5 s min pause and 0.1 s padding. Waits for the analysis first.
+ */
+async function shortPauses(page: Page) {
+  const minPause = page.getByLabel("Min pause");
+  await expect(minPause).toBeEnabled({ timeout: 60_000 });
+  await minPause.fill("0.5");
+  await page.getByLabel("Padding").fill("0.1");
+  await expect(cutRows(page)).toHaveCount(2);
+}
+
 test("add gaps.mp4 → 2 cuts; approve/decline; reload + re-add restores them", async ({ page }) => {
   await open(page);
   await page.locator("#add-input").setInputFiles(GAPS);
-  await expect(cutRows(page)).toHaveCount(2, { timeout: 60_000 });
+  await shortPauses(page);
 
   // Padding 0 makes the proposals exactly the silent gaps (2.0–3.0, 6.0–7.5).
   await page.getByLabel("Padding").fill("0");
@@ -61,10 +73,26 @@ test("add gaps.mp4 → 2 cuts; approve/decline; reload + re-add restores them", 
   await expect(page.locator(".summary")).toContainText("9.0 s");
 });
 
+test("defaults: 3 s min pause and 0.25 s padding, so gaps.mp4's short pauses aren't proposed; sliders reach 10 s and 1 s", async ({ page }) => {
+  await open(page);
+  await page.locator("#add-input").setInputFiles(GAPS);
+  await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "review-cuts", { timeout: 60_000 });
+  await expect(page.getByLabel("Min pause")).toHaveValue("3");
+  await expect(page.getByLabel("Padding")).toHaveValue("0.25");
+  await expect(page.locator(".summary")).toContainText("(no pauses found)");
+  await expect(cutRows(page)).toHaveCount(0);
+  await expect(page.getByLabel("Min pause")).toHaveAttribute("max", "10");
+  await expect(page.getByLabel("Padding")).toHaveAttribute("max", "1");
+  await page.getByLabel("Min pause").fill("10");
+  await expect(page.getByLabel("Min pause")).toHaveValue("10");
+  await page.getByLabel("Padding").fill("1");
+  await expect(page.getByLabel("Padding")).toHaveValue("1");
+});
+
 test("Approve all leaves declined cuts declined", async ({ page }) => {
   await open(page);
   await page.locator("#add-input").setInputFiles(GAPS);
-  await expect(cutRows(page)).toHaveCount(2, { timeout: 60_000 });
+  await shortPauses(page);
   await cutRows(page).nth(1).getByRole("button", { name: "Decline" }).click();
   await page.getByRole("button", { name: "Approve all" }).click();
   await expect(cutRows(page).nth(0)).toHaveAttribute("data-state", "approved");
@@ -83,6 +111,7 @@ test("two files: the second analyzes while the first is in review", async ({ pag
   });
   await page.locator("#add-input").setInputFiles([GAPS, LONG]);
   await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "review-cuts", { timeout: 60_000 });
+  await shortPauses(page);
   await expect(queueItem(page, "long40.mp4")).toHaveAttribute("data-step", "review-cuts", { timeout: 120_000 });
   const steps = await page.evaluate(() => (window as unknown as { __steps: string[][] }).__steps);
   expect(steps.some(([a, b]) => a === "review-cuts" && b === "analyzing")).toBe(true);
@@ -100,7 +129,7 @@ test("submitting cuts transcribes and reaches captions", async ({ page }) => {
   });
   await open(page);
   await page.locator("#add-input").setInputFiles(GAPS);
-  await expect(cutRows(page)).toHaveCount(2, { timeout: 60_000 });
+  await shortPauses(page);
   await page.getByRole("button", { name: "Approve all" }).click();
   await page.getByRole("button", { name: /Next: captions/ }).click();
   await expect(page.locator(".editor")).toContainText("Captions ready", { timeout: 30_000 });
@@ -125,7 +154,7 @@ test("light mode: an early cap warning on add, analysis still runs, Next is gate
 test("when everything is cut, Next and Skip are disabled with the reason", async ({ page }) => {
   await open(page);
   await page.locator("#add-input").setInputFiles(GAPS);
-  await expect(cutRows(page)).toHaveCount(2, { timeout: 60_000 });
+  await shortPauses(page);
   await page.getByRole("button", { name: "Approve all" }).click();
   const drag = async (handle: string, toX: number) => {
     const box = (await page.locator(handle).first().boundingBox())!;
@@ -152,7 +181,7 @@ test("re-adding a file whose date changed (phone pickers) asks, then restores it
   page.on("dialog", (d) => (dialogs.push(d.message()), void d.accept()));
   await open(page);
   await page.locator("#add-input").setInputFiles(payload());
-  await expect(cutRows(page)).toHaveCount(2, { timeout: 60_000 });
+  await shortPauses(page);
   await cutRows(page).nth(0).getByRole("button", { name: "Approve" }).click();
   await cutRows(page).nth(1).getByRole("button", { name: "Decline" }).click();
   await page.waitForTimeout(1000); // autosave debounce

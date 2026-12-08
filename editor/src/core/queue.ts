@@ -1,4 +1,4 @@
-import { outputDuration, type Cut } from "./cuts";
+import { guardWords, outputDuration, type Cut } from "./cuts";
 import { groupWords, splitAtCuts, type CaptionLine, type Word } from "./captions";
 
 export type Step =
@@ -84,7 +84,7 @@ export function newJob(f: FileId): Job {
     step: "queued",
     pendingHeavy: "analyzing",
     progress: 0,
-    settings: { minPause: 0.5, padding: 0.1, sensitivity: 0.5 },
+    settings: { minPause: 3.0, padding: 0.25, sensitivity: 0.5 },
     cuts: [],
     style: { preset: "bold-pop", size: 7, y: 0.8, color: "#ffffff", accent: "#ffd400" },
     needsFile: false,
@@ -110,6 +110,16 @@ export function nextHeavy(jobs: Job[]): { job: Job; step: HeavyStep } | null {
 /** True once analysed with every part cut: there is nothing to caption or export. */
 export function nothingToExport(job: Job): boolean {
   return job.duration !== undefined && outputDuration(job.cuts, job.duration) <= 0;
+}
+
+/**
+ * The word guard for a job with words: no cut covers a word (see guardWords; the job's min pause and
+ * padding apply). Returns the same object when nothing changes.
+ */
+export function withWordGuard(job: Job): Job {
+  if (!job.words?.length) return job;
+  const cuts = guardWords(job.cuts, job.words, job.settings.minPause, job.settings.padding);
+  return cuts.length === job.cuts.length && cuts.every((c, i) => c === job.cuts[i]) ? job : { ...job, cuts };
 }
 
 const bad = (job: Job, ev: string): never => {
@@ -148,13 +158,14 @@ export function advance(job: Job, event: JobEvent): Job {
       // Already transcribed (back from captions): the words cover the whole original timeline, so no
       // re-transcribe; lines that now cross a cut are split there, the rest keep their edits.
       if (job.words) {
-        const lines = job.lines ? splitAtCuts(job.lines, job.cuts) : groupWords(job.words, job.cuts);
-        return { ...job, step: "review-captions", pendingHeavy: null, lines };
+        const guarded = withWordGuard(job);
+        const lines = job.lines ? splitAtCuts(job.lines, guarded.cuts) : groupWords(job.words, guarded.cuts);
+        return { ...guarded, step: "review-captions", pendingHeavy: null, lines };
       }
       return { ...job, pendingHeavy: "transcribing" };
     case "backToCuts":
       if (job.step !== "review-captions") return bad(job, ev);
-      return { ...job, step: "review-cuts", pendingHeavy: null };
+      return withWordGuard({ ...job, step: "review-cuts", pendingHeavy: null });
     case "submitCaptions":
       if (job.step !== "review-captions" || nothingToExport(job)) return bad(job, ev);
       return { ...job, pendingHeavy: "exporting" };
