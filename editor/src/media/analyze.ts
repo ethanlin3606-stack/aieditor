@@ -1,4 +1,5 @@
 import { ALL_FORMATS, AudioSampleSink, BlobSource, Input, type AudioSample, type InputAudioTrack } from "mediabunny";
+import { PcmCacheWriter } from "./audioCache";
 import { downmix, LinearResampler, loudnessSummary, StreamWindower } from "./stream";
 
 export const ANALYSIS_RATE = 16000;
@@ -88,8 +89,12 @@ async function streamMono16k(
   }
 }
 
-/** Loudness analysis of the whole file, streamed: memory stays O(windows). */
-export async function analyze(file: Blob, onProgress?: Progress, signal?: AbortSignal): Promise<Analysis> {
+/**
+ * Loudness analysis of the whole file, streamed: memory stays O(windows). With `cacheName` (in a worker),
+ * the same 16 kHz mono stream is written to that audio cache file as it goes (no extra decode); if the
+ * cache can't be written, analysis carries on without it.
+ */
+export async function analyze(file: Blob, onProgress?: Progress, signal?: AbortSignal, cacheName?: string): Promise<Analysis> {
   const input = openInput(file);
   try {
     signal?.throwIfAborted();
@@ -102,16 +107,24 @@ export async function analyze(file: Blob, onProgress?: Progress, signal?: AbortS
     }
     const report = throttle(onProgress);
     const windower = new StreamWindower(ANALYSIS_RATE, WINDOW_MS);
-    await streamMono16k(
-      track,
-      0,
-      undefined,
-      (chunk, srcT) => {
-        windower.push(chunk);
-        if (duration > 0) report(srcT / duration);
-      },
-      signal,
-    );
+    const cache = cacheName ? await PcmCacheWriter.open(cacheName) : null;
+    try {
+      await streamMono16k(
+        track,
+        0,
+        undefined,
+        (chunk, srcT) => {
+          windower.push(chunk);
+          cache?.push(chunk);
+          if (duration > 0) report(srcT / duration);
+        },
+        signal,
+      );
+      await cache?.finish();
+    } catch (err) {
+      await cache?.abort();
+      throw err;
+    }
     const db = windower.finish();
     report(1);
     return { duration, hasAudio: true, db, windowSec, loudness: loudnessSummary(db, LOUDNESS_BUCKETS) };

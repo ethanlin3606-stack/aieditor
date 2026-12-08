@@ -1,5 +1,6 @@
 import { guardWords, outputDuration, type Cut } from "./cuts";
 import { groupWords, splitAtCuts, type CaptionLine, type Word } from "./captions";
+import type { Range } from "./types";
 
 export type Step =
   | "queued"
@@ -38,6 +39,8 @@ export type Job = {
   cuts: Cut[];
   loudness?: number[];
   words?: Word[];
+  /** Source-time ranges transcription had to skip (audio that couldn't be read or transcribed): no captions there. */
+  skipped?: Range[];
   lines?: CaptionLine[];
   style: CaptionStyle;
   needsFile: boolean;

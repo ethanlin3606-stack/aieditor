@@ -19,7 +19,7 @@ import { detectSilences, silenceAnalysis } from "../core/silence";
 import { transcribe } from "../asr/client";
 import { openInput } from "../media/analyze";
 import { detectCaps } from "../media/caps";
-import { clearTemps, removeTemp, tempFile } from "../media/tempFiles";
+import { AUDIO_DIR, audioCacheName, clearTemps, removeTemp, tempFile } from "../media/tempFiles";
 import { analyze, exportVideo, type ExportTarget } from "../media/client";
 import { deleteJob, flushSaves, loadJobs, onSaveError, saveJob } from "../store/db";
 import { CaptionReview, trackAsr, type AsrState } from "./captionReview";
@@ -39,6 +39,8 @@ type Running = { key: string; step: HeavyStep; ctrl: AbortController };
 type Reread = { progress: number; error?: string };
 /** Where an export goes and whether it has captions. Memory only: file handles are not saved. */
 type ExportReq = { target: ExportTarget; captions: boolean; startedAt: number | null };
+/** Audio caches another tab may still want are left alone at startup for this long. */
+const AUDIO_CACHE_MAX_AGE_MS = 24 * 3600 * 1000;
 type EditorKind = "refile" | "wait" | "review" | "captions" | "export" | "failed";
 type Editor = {
   key: string;
@@ -144,6 +146,9 @@ class App {
       for (const r of this.results.values()) if (r.kind === "buffer" && r.temp) void removeTemp(r.temp);
     });
     void clearTemps();
+    // Audio caches (media/audioCache) of jobs removed or finished elsewhere, or left by a crash. Only old
+    // ones: a newer one may belong to another open tab between its analysis and its transcription.
+    void clearTemps({ dir: AUDIO_DIR, olderThanMs: AUDIO_CACHE_MAX_AGE_MS });
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "hidden") flush();
     });
@@ -229,6 +234,7 @@ class App {
     for (const m of [this.analyses, this.rereads, this.asr, this.exportReqs]) m.delete(old.key);
     if (this.selected === old.key) this.selected = job.key;
     saveJob(job, { revive: true });
+    this.dropAudioCache(old.key); // a new key means a new cache name; the next analysis writes it
     deleteJob(old.key).catch((err) => this.banner(`Couldn't tidy up the old saved copy of “${old.name}”: ${errorText(err)}`));
     return job;
   }
@@ -295,6 +301,7 @@ class App {
     this.asr.delete(key);
     this.exportReqs.delete(key);
     this.dropResult(key);
+    this.dropAudioCache(key);
     const url = this.urls.get(key);
     if (url) URL.revokeObjectURL(url);
     this.urls.delete(key);
@@ -356,6 +363,11 @@ class App {
       },
       (err) => this.showFlash(`Couldn't choose where to save the video: ${errorText(err)}`),
     );
+  }
+
+  /** The job's audio cache is no longer needed (transcribed, done or removed). Best effort. */
+  private dropAudioCache(key: string): void {
+    void removeTemp(audioCacheName(key), AUDIO_DIR);
   }
 
   private dropResult(key: string): void {
@@ -459,7 +471,8 @@ class App {
       this.render();
     };
     progress(0);
-    analyze(file, progress, run.ctrl.signal)
+    // Re-reading after a reload also rewrites the audio cache for transcription.
+    analyze(file, progress, run.ctrl.signal, audioCacheName(key))
       .then(
         (a) => {
           if (!live()) return;
@@ -499,7 +512,8 @@ class App {
   }
 
   private async runAnalysis({ job, file, signal, progress }: RunCtx): Promise<Partial<Job>> {
-    const a = await analyze(file, progress, signal);
+    // The same pass keeps the 16 kHz audio in the job's audio cache, so transcription needn't decode again.
+    const a = await analyze(file, progress, signal, audioCacheName(job.key));
     const sa = silenceAnalysis(a.db, a.windowSec);
     if (!signal.aborted) this.analyses.set(job.key, sa);
     const s = job.settings;
@@ -514,7 +528,7 @@ class App {
   private async runTranscription({ job, file, signal, progress }: RunCtx): Promise<Partial<Job>> {
     let best = 0; // model download progress can go backwards; show the max so far
     this.asr.delete(job.key);
-    const words = await transcribe(
+    const { words, skipped } = await transcribe(
       file,
       this.mode,
       this.caps,
@@ -526,11 +540,14 @@ class App {
         else this.render();
       },
       signal,
+      { cache: audioCacheName(job.key), duration: job.duration },
     );
     this.asr.delete(job.key);
+    // Words exist now and are never re-transcribed (Back to cuts keeps them): the cache has done its job.
+    if (!signal.aborted) this.dropAudioCache(job.key);
     // Entering caption review: no cut may cover a word, and the lines follow the guarded cuts.
     const cuts = guardWords(job.cuts, words, job.settings.minPause, job.settings.padding);
-    return { words, cuts, lines: groupWords(words, cuts) };
+    return { words, skipped, cuts, lines: groupWords(words, cuts) };
   }
 
   private async runExport({ job, file, signal, progress }: RunCtx): Promise<Partial<Job>> {
@@ -566,6 +583,7 @@ class App {
     }
     this.exportReqs.delete(job.key);
     this.dropResult(job.key);
+    this.dropAudioCache(job.key); // done (e.g. captions were skipped, so nothing read it)
     if (target.kind === "file") {
       this.results.set(job.key, { kind: "file", name });
     } else if (blob) {

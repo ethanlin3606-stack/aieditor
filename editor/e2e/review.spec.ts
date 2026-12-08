@@ -203,3 +203,79 @@ test("re-adding a file whose date changed (phone pickers) asks, then restores it
   await expect(page.locator(".queue-item")).toHaveCount(1);
   await expect(queueItem(page, "gaps.mp4")).toContainText("Re-add the file");
 });
+
+/** The audio cache files in the origin-private file system, name → size. */
+const audioCache = (page: Page) =>
+  page.evaluate(async () => {
+    const out: Record<string, number> = {};
+    try {
+      const dir = (await (await navigator.storage.getDirectory()).getDirectoryHandle("cutter-audio")) as unknown as AsyncIterable<[string, FileSystemFileHandle]>;
+      for await (const [name, h] of dir) out[name] = (await h.getFile()).size;
+    } catch {
+      // no directory: no cache files
+    }
+    return out;
+  });
+
+test("analysis keeps the audio in a cache; transcription reads it (no second decode); a re-read after reload rewrites it", async ({ page }) => {
+  const info: string[] = [];
+  page.on("console", (m) => info.push(m.text()));
+  await page.addInitScript(() => {
+    // The real ASR worker loop and audio reading, with these words instead of the model.
+    (globalThis as { __FAKE_ASR_RUN__?: unknown }).__FAKE_ASR_RUN__ = { words: [{ text: "hello", start: 0.2, end: 0.6 }] };
+  });
+  await open(page);
+  await page.locator("#add-input").setInputFiles(GAPS);
+  await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "review-cuts", { timeout: 60_000 });
+  // 10 s of 16 kHz Int16 after a 16-byte header.
+  let files = Object.values(await audioCache(page));
+  expect(files).toHaveLength(1);
+  expect(Math.abs(files[0] - (16 + 10 * 16000 * 2))).toBeLessThanOrEqual(2 * 16000 * 0.05);
+
+  // After a reload the cache is gone (say, cleared); re-adding the file re-reads the audio and rewrites it.
+  await page.evaluate(async () => (await navigator.storage.getDirectory()).removeEntry("cutter-audio", { recursive: true }));
+  await page.waitForTimeout(1000); // autosave debounce
+  await page.reload();
+  await expect(page.locator("#app[data-ready]")).toBeAttached({ timeout: 30_000 });
+  await page.getByLabel("Re-add gaps.mp4").setInputFiles(GAPS);
+  await expect(page.getByLabel("Padding")).toBeEnabled({ timeout: 30_000 });
+  await expect.poll(async () => Object.values(await audioCache(page))).toHaveLength(1);
+
+  await page.getByRole("button", { name: /Next: captions/ }).click();
+  await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "review-captions", { timeout: 30_000 });
+  await expect(page.locator(".caption-row .cap-text")).toHaveValue("hello");
+  // One 30 s window, read from the cache; pcm16k (a second decode of the video) never ran.
+  expect(info).toContain("[asr] audio windows: 1 from the cache, 0 decoded");
+  // Transcribed: the cache isn't needed any more.
+  await expect.poll(() => audioCache(page)).toEqual({});
+  await expect(page.locator(".skipped")).toBeHidden();
+});
+
+test("a window that can't be read or transcribed is skipped and reported; the job still reaches caption review", async ({ page }) => {
+  await page.addInitScript(() => {
+    (globalThis as { __FAKE_ASR_RUN__?: unknown }).__FAKE_ASR_RUN__ = {
+      words: [
+        { text: "early", start: 10, end: 10.4 },
+        { text: "lost", start: 100, end: 100.4 },
+        { text: "later", start: 200, end: 200.4 },
+      ],
+      failWindows: [3], // the window at 87 s, which owns 87.5–116.5 s
+    };
+  });
+  await open(page);
+  await page.locator("#add-input").setInputFiles(LONG);
+  await expect(queueItem(page, "long40.mp4")).toHaveAttribute("data-step", "review-cuts", { timeout: 60_000 });
+  await page.getByRole("button", { name: /Next: captions/ }).click();
+  await expect(queueItem(page, "long40.mp4")).toHaveAttribute("data-step", "review-captions", { timeout: 60_000 });
+  await expect(page.locator(".skipped")).toHaveText("No captions for 1:27–1:57 (couldn't read the audio there).");
+  const lines = page.locator(".caption-row .cap-text");
+  await expect(lines).toHaveCount(2);
+  await expect(lines.nth(0)).toHaveValue("early");
+  await expect(lines.nth(1)).toHaveValue("later");
+
+  // Saved with the job: still reported after a reload.
+  await page.waitForTimeout(1000);
+  await page.reload();
+  await page.getByLabel("Re-add long40.mp4").setInputFiles(LONG);
+  await expect(page.locator(".skipped")).toHaveText("No captions for 1:27–1:57 (couldn't read the audio there).");
+});

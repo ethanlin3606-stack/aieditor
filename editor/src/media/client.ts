@@ -63,9 +63,12 @@ function call<T>(body: Body, onProgress?: (p: number) => void, signal?: AbortSig
   });
 }
 
-/** Streams the file's audio into 10 ms loudness windows (see core/silence). */
-export function analyze(file: Blob, onProgress?: (p: number) => void, signal?: AbortSignal): Promise<Analysis> {
-  return call<Analysis>({ type: "analyze", file }, onProgress, signal);
+/**
+ * Streams the file's audio into 10 ms loudness windows (see core/silence). With `cache`, the 16 kHz mono
+ * audio is also written to that audio cache file (media/audioCache) for transcription, in the same pass.
+ */
+export function analyze(file: Blob, onProgress?: (p: number) => void, signal?: AbortSignal, cache?: string): Promise<Analysis> {
+  return call<Analysis>({ type: "analyze", file, cache }, onProgress, signal);
 }
 
 /** Mono 16 kHz PCM of [start, end) seconds, for ASR. */

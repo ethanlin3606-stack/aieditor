@@ -308,8 +308,9 @@ test.describe("desktop", () => {
     const files = () =>
       page.evaluate(async () => {
         const out: Record<string, number> = {};
-        const dir = (await navigator.storage.getDirectory()) as unknown as AsyncIterable<[string, FileSystemFileHandle]>;
-        for await (const [name, h] of dir) out[name] = (await h.getFile()).size;
+        const dir = (await navigator.storage.getDirectory()) as unknown as AsyncIterable<[string, FileSystemHandle]>;
+        // Files only: the app's own folders (e.g. the audio cache) live here too.
+        for await (const [name, h] of dir) if (h.kind === "file") out[name] = (await (h as FileSystemFileHandle).getFile()).size;
         return out;
       });
 

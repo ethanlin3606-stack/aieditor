@@ -2,6 +2,7 @@
 // nudge), the style picker and the export / skip actions. The preview is the shared Player.
 import { canMerge, captionAt, editText, mergeWithNext, nudge, splitLine, type CaptionLine } from "../core/captions";
 import { nothingToExport, type CaptionStyle, type Job } from "../core/queue";
+import type { Range } from "../core/types";
 import type { AsrProgress } from "../asr/client";
 import { loadCaptionFont } from "./captionFont";
 import { ALL_CUT } from "./cutReview";
@@ -49,6 +50,17 @@ export function splitIndex(text: string, caret: number | null, nWords: number): 
   return Math.min(nWords - 1, Math.max(1, idx));
 }
 
+/** Whole seconds as m:ss (rounded down, or up with `up`). */
+function clock(sec: number, up = false): string {
+  const s = Math.max(0, up ? Math.ceil(sec - 1e-6) : Math.floor(sec + 1e-6));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+/** The note for a stretch of audio that couldn't be transcribed (it gets no captions). */
+export function skippedText(r: Range): string {
+  return `No captions for ${clock(r.start)}–${clock(r.end, true)} (couldn't read the audio there).`;
+}
+
 type Preset = CaptionStyle["preset"];
 const PRESETS: { id: Preset; label: string }[] = [
   { id: "bold-pop", label: "Bold pop" },
@@ -82,6 +94,8 @@ export class CaptionReview {
   private readonly backBtn: HTMLButtonElement;
   private readonly skipBtn: HTMLButtonElement;
   private readonly emptyNote: HTMLElement;
+  private readonly skippedNote: HTMLElement;
+  private skippedShown = "";
   private sought = false;
 
   constructor(
@@ -129,6 +143,7 @@ export class CaptionReview {
     this.list = h("ul", { class: "caption-list" });
     this.list.addEventListener("click", (e) => this.onListClick(e));
     this.list.addEventListener("input", (e) => this.onListInput(e));
+    this.skippedNote = h("div", { class: "notice warn skipped", hidden: true });
     this.linesSection = h("section", { class: "cuts captions", "aria-label": "Caption lines" }, h("h2", {}, "Captions ", this.count), this.list);
 
     this.capNote = h("div", { class: "notice warn", hidden: true });
@@ -141,6 +156,7 @@ export class CaptionReview {
       { class: "caption-review" },
       this.progress,
       style,
+      this.skippedNote,
       this.linesSection,
       this.capNote,
       this.emptyNote,
@@ -190,6 +206,15 @@ export class CaptionReview {
     this.setInput(this.color, st.color);
     this.setInput(this.accent, st.accent);
     this.accent.disabled = st.preset !== "highlight";
+
+    // Stretches the speech model couldn't read: said plainly, one line each (always as text).
+    const skipped = transcribing ? [] : (job.skipped ?? []);
+    const shown = skipped.map(skippedText);
+    if (shown.join("\n") !== this.skippedShown) {
+      this.skippedShown = shown.join("\n");
+      this.skippedNote.replaceChildren(...shown.map((t) => h("p", {}, t)));
+    }
+    this.skippedNote.hidden = !shown.length;
 
     const lines = job.lines ?? [];
     this.linesSection.hidden = transcribing;
