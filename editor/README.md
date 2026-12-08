@@ -16,6 +16,8 @@ A web page that removes the silent pauses from talking videos.
 
 The first time you make captions, the browser downloads a speech model (about 80 MB, smaller on phones). It is saved afterwards, so later runs start straight away.
 
+While a video waits for captions, its sound (about 2 MB per minute) is kept in the browser's private storage, so captioning doesn't have to read the video again. It is removed once the captions are made (kept if some stretch couldn't be transcribed), when the video is finished or removed, and leftovers after a day. If part of the sound can't be transcribed, captioning carries on and says which stretch has no captions; if none of it can, the step fails and Retry tries again.
+
 ## Run it on your computer
 
 You need Node.js and ffmpeg (ffmpeg is only used to make test videos).

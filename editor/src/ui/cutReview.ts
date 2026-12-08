@@ -1,5 +1,5 @@
 // Cut review: loudness wave + timeline with draggable cut edges, live settings, summary and the cut list.
-import { outputDuration, reproposeCuts, setEdges, setState, type Cut, type CutState } from "../core/cuts";
+import { clampToWords, outputDuration, reproposeCuts, setEdges, setState, type Cut, type CutState } from "../core/cuts";
 import { nothingToExport, type Job } from "../core/queue";
 import { detectSilences, type SilenceAnalysis } from "../core/silence";
 import { fmtDur, fmtTime, h } from "./dom";
@@ -23,6 +23,13 @@ export type ReviewHost = {
 };
 
 export const NO_AUDIO = "This video has no sound, so there are no pauses to cut and nothing to caption.";
+/** Told on the next screen when the word guard shortened or removed approved or adjusted cuts. */
+export function guardNotice(n: number): string {
+  return n === 1
+    ? "1 cut you approved or adjusted was shortened or removed because speech was found there."
+    : `${n} cuts you approved or adjusted were shortened or removed because speech was found there.`;
+}
+
 export const ALL_CUT = "Everything is cut, so there is nothing to export. Decline or shorten a cut to keep some of the video.";
 
 const NUDGE = 0.05;
@@ -30,8 +37,8 @@ const WAVE_FLOOR_DB = -60;
 
 type Slider = { key: keyof Job["settings"]; label: string; min: number; max: number; step: number; fmt: (v: number) => string };
 const SLIDERS: Slider[] = [
-  { key: "minPause", label: "Min pause", min: 0.2, max: 2, step: 0.05, fmt: (v) => `${v.toFixed(2)} s` },
-  { key: "padding", label: "Padding", min: 0, max: 0.5, step: 0.01, fmt: (v) => `${v.toFixed(2)} s` },
+  { key: "minPause", label: "Min pause", min: 0.2, max: 10, step: 0.05, fmt: (v) => `${v.toFixed(2)} s` },
+  { key: "padding", label: "Padding", min: 0, max: 1, step: 0.01, fmt: (v) => `${v.toFixed(2)} s` },
   { key: "sensitivity", label: "Sensitivity", min: 0, max: 1, step: 0.05, fmt: (v) => `${Math.round(v * 100)}%` },
 ];
 
@@ -256,11 +263,18 @@ export class CutReview {
       case "e-":
       case "e+": {
         const delta = btn.dataset.act.endsWith("+") ? NUDGE : -NUDGE;
-        const [s, en] = btn.dataset.act.startsWith("s") ? [cut.start + delta, cut.end] : [cut.start, cut.end + delta];
-        if (en - s >= NUDGE - 1e-9) this.commit(setEdges(this.job.cuts, id, s, en, d));
+        const wanted = btn.dataset.act.startsWith("s") ? [cut.start + delta, cut.end] : [cut.start, cut.end + delta];
+        const { start: s, end: en } = this.clamp(cut, wanted[0], wanted[1]);
+        if (en - s >= NUDGE - 1e-9 && (s !== cut.start || en !== cut.end)) this.commit(setEdges(this.job.cuts, id, s, en, d));
         break;
       }
     }
+  }
+
+  /** Once there are words, a dragged or nudged edge stops at the nearest word (see core/cuts). */
+  private clamp(cut: Cut, start: number, end: number): { start: number; end: number } {
+    const words = this.job.words;
+    return words?.length ? clampToWords(words, cut, start, end) : { start, end };
   }
 
   // ---------- rendering ----------
@@ -365,6 +379,7 @@ export class CutReview {
         const t = this.timeAt(ev.clientX);
         if (isStart) start = Math.min(t, end - NUDGE);
         else end = Math.max(t, start + NUDGE);
+        ({ start, end } = this.clamp(cut, start, end));
         block.style.left = this.pct(start);
         block.style.width = `calc(${this.pct(end)} - ${this.pct(start)})`;
         this.player.seek(isStart ? start : end);

@@ -3,7 +3,7 @@ import type { ExportOpts, ExportTarget } from "./export";
 
 /** Main thread -> media worker. */
 export type WorkerRequest =
-  | { type: "analyze"; id: number; file: Blob }
+  | { type: "analyze"; id: number; file: Blob; cache?: string }
   | { type: "pcm"; id: number; file: Blob; start: number; end: number }
   | { type: "export"; id: number; file: Blob; opts: ExportOpts; target: ExportTarget }
   | { type: "cancel"; id: number };

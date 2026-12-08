@@ -14,7 +14,7 @@ async function run(req: Exclude<WorkerRequest, { type: "cancel" }>, signal: Abor
   const progress = (p: number) => scope.postMessage({ type: "progress", id: req.id, p });
   switch (req.type) {
     case "analyze": {
-      const result = await analyze(req.file, progress, signal);
+      const result = await analyze(req.file, progress, signal, req.cache);
       scope.postMessage({ type: "done", id: req.id, result }, [result.db.buffer]);
       return;
     }

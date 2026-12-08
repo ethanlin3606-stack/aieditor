@@ -73,7 +73,7 @@ export const harness = {
     const phases: string[] = [];
     const info = { model: mode.model, webgpu: caps.webgpu };
     try {
-      const words = await transcribe(file, mode, caps, (p) => phases.push(`${p.phase}:${p.value.toFixed(2)}`));
+      const { words } = await transcribe(file, mode, caps, (p) => phases.push(`${p.phase}:${p.value.toFixed(2)}`));
       return { words, phases, ...info, error: null as string | null };
     } catch (e) {
       if (fake) throw e;

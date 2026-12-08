@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { advance, jobKey, newJob, nextHeavy, nothingToExport, rekey, restoreCandidate, type Job } from "./queue";
+import { advance, jobKey, newJob, nextHeavy, nothingToExport, rekey, restoreCandidate, withWordGuard, type Job } from "./queue";
 
 const f = (name: string, size = 100) => ({ name, size, lastModified: 1 });
 const mk = (n: string) => newJob(f(n));
@@ -17,7 +17,7 @@ describe("newJob", () => {
     const j = mk("a");
     expect(j.step).toBe("queued");
     expect(j.pendingHeavy).toBe("analyzing");
-    expect(j.settings).toEqual({ minPause: 0.5, padding: 0.1, sensitivity: 0.5 });
+    expect(j.settings).toEqual({ minPause: 3.0, padding: 0.25, sensitivity: 0.5 });
     expect(j.style).toEqual({ preset: "bold-pop", size: 7, y: 0.8, color: "#ffffff", accent: "#ffd400" });
     expect(j.needsFile).toBe(false);
   });
@@ -141,6 +141,27 @@ describe("back to cuts after captions", () => {
     expect(j.lines?.map((l) => l.text)).toEqual(["A", "B"]);
   });
 
+  it("backToCuts applies the word guard to cuts that cover a word (e.g. saved before the guard)", () => {
+    const covering = [{ id: "c", start: 1.2, end: 6, state: "approved" as const, edited: false }];
+    const j = advance({ ...captions(), cuts: covering }, { type: "backToCuts" });
+    // Shrunk to after "b" (1.9) plus padding 0.25; the 4.1 s left is over the 3 s min pause.
+    expect(j.cuts).toHaveLength(1);
+    expect(j.cuts[0].start).toBeCloseTo(2.15);
+    expect(j.cuts[0].end).toBeCloseTo(6);
+  });
+
+  it("submitCuts with words applies the word guard before splitting lines", () => {
+    const back = advance(captions(), { type: "backToCuts" });
+    const covering = [{ id: "c", start: 1.2, end: 2, state: "approved" as const, edited: false }];
+    const j = advance({ ...back, cuts: covering }, { type: "submitCuts" });
+    // The pause after "b" (1.9 to the end, 10 s) qualifies: the cut shrinks to its part after "b",
+    // padding reduced so 0.05 s is left.
+    expect(j.cuts).toHaveLength(1);
+    expect(j.cuts[0].start).toBeCloseTo(1.95);
+    expect(j.cuts[0].end).toBeCloseTo(2);
+    expect(j.lines?.map((l) => l.text)).toEqual(["A B"]);
+  });
+
   it("backToCuts is only valid from caption review", () => {
     expect(() => advance(reviewCuts("a"), { type: "backToCuts" })).toThrow(/backToCuts/);
   });
@@ -200,5 +221,27 @@ describe("restoreCandidate (phone pickers rewrite lastModified)", () => {
     const r = rekey(j, picked);
     expect(r.key).toBe(jobKey(picked));
     expect({ ...r, key: j.key }).toEqual(j);
+  });
+});
+
+describe("withWordGuard", () => {
+  it("returns the same job without words", () => {
+    const j = { ...reviewCuts("a"), cuts: [{ id: "c", start: 0, end: 10, state: "approved" as const, edited: false }] };
+    expect(withWordGuard(j)).toBe(j);
+  });
+  it("uses the job's min pause and padding", () => {
+    const j: Job = {
+      ...reviewCuts("a"),
+      settings: { minPause: 1, padding: 0.1, sensitivity: 0.5 },
+      words: [{ text: "x", start: 2, end: 2.5 }],
+      cuts: [{ id: "c", start: 1, end: 5, state: "pending", edited: false }],
+    };
+    const out = withWordGuard(j);
+    expect(out.cuts[0].start).toBeCloseTo(2.6);
+    expect(out.cuts[0].end).toBeCloseTo(5);
+  });
+  it("keeps the job object when no cut covers a word", () => {
+    const j: Job = { ...reviewCuts("a"), words: [{ text: "x", start: 2, end: 2.5 }], cuts: [{ id: "c", start: 3, end: 7, state: "pending", edited: false }] };
+    expect(withWordGuard(j)).toBe(j);
   });
 });
