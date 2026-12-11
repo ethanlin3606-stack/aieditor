@@ -30,6 +30,7 @@
   --no: #6b7079;
   --pending: #e8b13a;
   --wave: #4b505a;
+  --bg-voice: #4aa3ff;
   --danger-bg: #3a1610;
   --radius: 10px;
   --tap: 44px;
@@ -49,6 +50,7 @@
     --no: #9aa0aa;
     --pending: #b7800f;
     --wave: #b4b8c0;
+    --bg-voice: #1f6fc0;
     --danger-bg: #ffe5df;
     color-scheme: light;
   }
@@ -470,6 +472,44 @@ body.dragging .shell::after {
   touch-action: none;
   cursor: pointer;
 }
+/* Background voices: a hatched band behind the cuts (drawn on a canvas; see the legend). */
+.bg-lane {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 6px;
+  pointer-events: none;
+}
+.legend {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 13px;
+}
+.legend small {
+  color: var(--muted);
+}
+.swatch {
+  display: inline-block;
+  width: 22px;
+  height: 14px;
+  border-radius: 3px;
+}
+.bg-swatch {
+  background: repeating-linear-gradient(-45deg, var(--bg-voice) 0 2px, color-mix(in srgb, var(--bg-voice) 30%, transparent) 2px 6px);
+  outline: 1px solid var(--bg-voice);
+}
+.cut-tag {
+  margin-left: 8px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  color: var(--bg-voice);
+  border: 1px solid var(--bg-voice);
+  white-space: nowrap;
+}
 .cut-block {
   position: absolute;
   top: 0;
@@ -542,6 +582,9 @@ body.dragging .shell::after {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: var(--radius);
+}
+.settings.cut-settings {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 .settings label {
   display: flex;
@@ -856,7 +899,8 @@ a.button:focus-visible {
   .main-col > .notice {
     margin: 8px 10px 0;
   }
-  .settings {
+  .settings,
+  .settings.cut-settings {
     grid-template-columns: minmax(0, 1fr);
     gap: 4px;
   }

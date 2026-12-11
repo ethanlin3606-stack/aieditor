@@ -8,6 +8,8 @@ import {
   newJob,
   nextHeavy,
   nothingToExport,
+  backgroundBelowDb,
+  mainWords,
   rekey,
   restoreCandidate,
   type HeavyStep,
@@ -15,7 +17,7 @@ import {
   withWordGuard,
   type JobEvent,
 } from "../core/queue";
-import { detectSilences, silenceAnalysis } from "../core/silence";
+import { quietRanges, silenceAnalysis, talkerLevels, withLoudness, type SilenceAnalysis } from "../core/silence";
 import { transcribe } from "../asr/client";
 import { openInput } from "../media/analyze";
 import { detectCaps } from "../media/caps";
@@ -501,9 +503,10 @@ class App {
           if (cur.step !== "review-cuts") return this.render();
           // Use the job as it is now: the user may have decided more cuts while this ran.
           const s = cur.settings;
-          const silences = detectSilences(a.db, a.windowSec, { minPause: s.minPause, sensitivity: s.sensitivity, floorDb: sa.floorDb });
-          const cuts = reproposeCuts(cur.cuts, silences, a.duration, s.padding);
-          this.commit({ ...cur, duration: a.duration, hasAudio: a.hasAudio, loudness: a.loudness, cuts });
+          const cuts = reproposeCuts(cur.cuts, quietRanges(sa, s), a.duration, s.padding);
+          // Words from before (back from captions) get their loudness now if they lacked it.
+          const words = cur.words?.some((w) => w.db === undefined) ? withLoudness(sa, cur.words) : cur.words;
+          this.commit({ ...cur, duration: a.duration, hasAudio: a.hasAudio, loudness: a.loudness, mainDb: this.mainDb(sa, s), cuts, words });
         },
         (err) => {
           if (!live()) return;
@@ -527,24 +530,30 @@ class App {
     return "Settings are locked: the sound analysis isn't stored on this device. Your cuts and decisions are kept.";
   }
 
+  /** The main talker's level for these settings, as saved on the job (undefined when there's no sound). */
+  private mainDb(sa: SilenceAnalysis, s: Job["settings"]): number | undefined {
+    return talkerLevels(sa, s.sensitivity, s.background).mainDb ?? undefined;
+  }
+
   private async runAnalysis({ job, file, signal, progress }: RunCtx): Promise<Partial<Job>> {
     // The same pass keeps the 16 kHz audio in the job's audio cache, so transcription needn't decode again.
     const a = await analyze(file, progress, signal, audioCacheName(job.key));
     const sa = silenceAnalysis(a.db, a.windowSec);
     if (!signal.aborted) this.analyses.set(job.key, sa);
     const s = job.settings;
-    const silences = detectSilences(a.db, a.windowSec, { minPause: s.minPause, sensitivity: s.sensitivity, floorDb: sa.floorDb });
+    // Silences and background voices (quiet talking well below the main talker) both count as dead space.
+    const silences = quietRanges(sa, s);
     // A re-analysis keeps the user's decisions; a first one proposes from scratch.
     const cuts = job.cuts.length
       ? reproposeCuts(job.cuts, silences, a.duration, s.padding)
       : proposeCuts(silences, a.duration, s.padding);
-    return { duration: a.duration, hasAudio: a.hasAudio, loudness: a.loudness, cuts };
+    return { duration: a.duration, hasAudio: a.hasAudio, loudness: a.loudness, mainDb: this.mainDb(sa, s), cuts };
   }
 
   private async runTranscription({ job, file, signal, progress }: RunCtx): Promise<Partial<Job>> {
     let best = 0; // model download progress can go backwards; show the max so far
     this.asr.delete(job.key);
-    const { words, skipped } = await transcribe(
+    const { words: heard, skipped } = await transcribe(
       file,
       this.mode,
       this.caps,
@@ -563,9 +572,16 @@ class App {
     // unless parts were skipped (kept for a later re-run; it goes when the job is done or removed). A
     // failed run never gets here, so Retry reads the cache instead of decoding the video again.
     if (!signal.aborted && !skipped.length) this.dropAudioCache(job.key);
-    // Entering caption review: no cut may cover a word, and the lines follow the guarded cuts.
-    const cuts = guardWords(job.cuts, words, job.settings.minPause, job.settings.padding, job.duration);
-    return { words, skipped, cuts, lines: groupWords(words, cuts) };
+    // Each word's own loudness, from the analysis windows already in memory (no extra pass), decides
+    // whether it is a background voice. Without them (rare: submitted before a re-read after a reload)
+    // words have no loudness and count as the main talker's.
+    const sa = this.analyses.get(job.key);
+    const words = sa ? withLoudness(sa, heard) : heard;
+    // Entering caption review: no cut may cover a (main talker's) word, and the lines follow the guarded
+    // cuts, without background words.
+    const withWords = { ...job, words };
+    const cuts = guardWords(job.cuts, mainWords(withWords), job.settings.minPause, job.settings.padding, job.duration);
+    return { words, skipped, cuts, lines: groupWords(words, cuts, undefined, backgroundBelowDb(withWords)) };
   }
 
   private async runExport({ job, file, signal, progress }: RunCtx): Promise<Partial<Job>> {

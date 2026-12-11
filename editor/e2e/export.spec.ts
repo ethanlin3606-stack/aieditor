@@ -82,6 +82,16 @@ async function shortPauses(page: Page, padding = "0") {
   await expect(cutRows(page)).toHaveCount(2);
 }
 
+/**
+ * gaps.mp4 is one steady tone with silent gaps, so a fake word placed in a gap measures as silence: with
+ * "Background voices" on (the default) it would count as a background voice. Tests that need such a word
+ * treated as the main talker's speech turn the setting Off.
+ */
+async function backgroundOff(page: Page) {
+  await page.getByLabel("Background voices").fill("31");
+  await expect(page.locator(".cut-settings")).toContainText("Off");
+}
+
 /** Approve both gaps with padding 0 (cuts = the silent gaps), submit, and wait for the caption lines. */
 async function toCaptions(page: Page) {
   await shortPauses(page);
@@ -204,6 +214,7 @@ test.describe("desktop", () => {
     await page.locator("#add-input").setInputFiles(GAPS);
     // Padding 0.25 leaves the 2.0–3.0 gap's cut (about 2.25–2.75) clear of "two" and "three".
     await shortPauses(page, "0.25");
+    await backgroundOff(page); // "two" and "three" sit in the silent gap: speech here, not background
     await cutRows(page).nth(0).getByRole("button", { name: "Decline" }).click();
     await cutRows(page).nth(1).getByRole("button", { name: "Approve" }).click();
     await page.getByRole("button", { name: /Next: captions/ }).click();
@@ -254,6 +265,7 @@ test.describe("desktop", () => {
     await open(page);
     await page.locator("#add-input").setInputFiles(GAPS);
     await shortPauses(page);
+    await backgroundOff(page); // "um" sits in the silent gap: speech here, not background
     await page.getByRole("button", { name: "Approve all" }).click();
     await page.getByRole("button", { name: /Next: captions/ }).click();
     await expect(queueItem(page, "gaps.mp4")).toHaveAttribute("data-step", "review-captions", { timeout: 30_000 });

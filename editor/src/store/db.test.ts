@@ -32,6 +32,15 @@ describe("db", () => {
     expect(l.style).toEqual(j.style);
     expect(l.step).toBe("review-cuts");
   });
+  it("a job saved before the Background voices setting loads with the default; Off stays Off", async () => {
+    const old = { ...job("a"), settings: { minPause: 1, padding: 0.1, sensitivity: 0.5 } } as unknown as Job;
+    saveJob(old);
+    saveJob({ ...job("b"), settings: { ...job("b").settings, background: null } });
+    await flushSaves();
+    const loaded = await loadJobs();
+    expect(loaded.find((j) => j.name === "a")?.settings).toEqual({ minPause: 1, padding: 0.1, sensitivity: 0.5, background: 12 });
+    expect(loaded.find((j) => j.name === "b")?.settings.background).toBeNull();
+  });
   it("debounces 500ms per key, latest wins", async () => {
     vi.useFakeTimers();
     try {

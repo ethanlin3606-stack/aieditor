@@ -1,7 +1,7 @@
 // Caption review: speech-model / transcription progress, then the caption lines (edit, split, merge,
 // nudge), the style picker and the export / skip actions. The preview is the shared Player.
 import { canMerge, captionAt, editText, mergeWithNext, nudge, splitLine, type CaptionLine } from "../core/captions";
-import { nothingToExport, type CaptionStyle, type Job } from "../core/queue";
+import { backgroundWordCount, nothingToExport, type CaptionStyle, type Job } from "../core/queue";
 import type { Range } from "../core/types";
 import type { AsrProgress } from "../asr/client";
 import { loadCaptionFont } from "./captionFont";
@@ -61,6 +61,13 @@ export function skippedText(r: Range): string {
   return `No captions for ${clock(r.start)}–${clock(r.end, true)} (that part couldn't be transcribed).`;
 }
 
+/** The note for words left out of the captions as background voices (kept on the job). */
+export function backgroundText(n: number): string {
+  return n === 1
+    ? "1 word from background voices is left out of the captions. To bring it back, go back to cuts and move “Background voices” toward Off."
+    : `${n} words from background voices are left out of the captions. To bring them back, go back to cuts and move “Background voices” toward Off.`;
+}
+
 type Preset = CaptionStyle["preset"];
 const PRESETS: { id: Preset; label: string }[] = [
   { id: "bold-pop", label: "Bold pop" },
@@ -95,6 +102,7 @@ export class CaptionReview {
   private readonly skipBtn: HTMLButtonElement;
   private readonly emptyNote: HTMLElement;
   private readonly skippedNote: HTMLElement;
+  private readonly backgroundNote: HTMLElement;
   private skippedShown = "";
   private sought = false;
 
@@ -144,6 +152,7 @@ export class CaptionReview {
     this.list.addEventListener("click", (e) => this.onListClick(e));
     this.list.addEventListener("input", (e) => this.onListInput(e));
     this.skippedNote = h("div", { class: "notice warn skipped", hidden: true });
+    this.backgroundNote = h("div", { class: "notice background-words", hidden: true });
     this.linesSection = h("section", { class: "cuts captions", "aria-label": "Caption lines" }, h("h2", {}, "Captions ", this.count), this.list);
 
     this.capNote = h("div", { class: "notice warn", hidden: true });
@@ -157,6 +166,7 @@ export class CaptionReview {
       this.progress,
       style,
       this.skippedNote,
+      this.backgroundNote,
       this.linesSection,
       this.capNote,
       this.emptyNote,
@@ -215,6 +225,9 @@ export class CaptionReview {
       this.skippedNote.replaceChildren(...shown.map((t) => h("p", {}, t)));
     }
     this.skippedNote.hidden = !shown.length;
+    const bgWords = transcribing ? 0 : backgroundWordCount(job);
+    this.backgroundNote.hidden = !bgWords;
+    this.backgroundNote.textContent = bgWords ? backgroundText(bgWords) : "";
 
     const lines = job.lines ?? [];
     this.linesSection.hidden = transcribing;

@@ -1,6 +1,7 @@
 import { keptRanges, toOutputTime, type Cut } from "./cuts";
 
-export type Word = { text: string; start: number; end: number };
+/** `db`: the word's own loudness (see core/silence spanDb), when the analysis was in memory to measure it. */
+export type Word = { text: string; start: number; end: number; db?: number };
 /** start/end are in source time. */
 export type CaptionLine = { id: string; words: Word[]; text: string; start: number; end: number };
 export type GroupOpts = { maxWords: number; maxDur: number };
@@ -34,12 +35,28 @@ function makeLine(words: Word[]): CaptionLine {
   };
 }
 
-/** Groups words into short lines; new line at maxWords, maxDur, a gap > 0.6 s, or an approved cut between words. */
-export function groupWords(words: Word[], cuts: Cut[], opts: GroupOpts = DEFAULT_OPTS): CaptionLine[] {
+/**
+ * A background word: its own loudness is below `backgroundBelowDb` (the main talker's level minus the
+ * "Background voices" setting; null is Off). A word with no measured loudness never is.
+ */
+export function isBackgroundWord(w: Word, backgroundBelowDb: number | null): boolean {
+  return backgroundBelowDb !== null && w.db !== undefined && w.db < backgroundBelowDb;
+}
+
+/** The words that are not background (same objects, same order). */
+export function foregroundWords(words: Word[], backgroundBelowDb: number | null): Word[] {
+  return backgroundBelowDb === null ? words : words.filter((w) => !isBackgroundWord(w, backgroundBelowDb));
+}
+
+/**
+ * Groups words into short lines; new line at maxWords, maxDur, a gap > 0.6 s, or an approved cut between
+ * words. Background words (see isBackgroundWord) are left out.
+ */
+export function groupWords(words: Word[], cuts: Cut[], opts: GroupOpts = DEFAULT_OPTS, backgroundBelowDb: number | null = null): CaptionLine[] {
   const approved = cuts.filter((c) => c.state === "approved");
   const groups: Word[][] = [];
   let cur: Word[] = [];
-  for (const word of words) {
+  for (const word of foregroundWords(words, backgroundBelowDb)) {
     if (cur.length) {
       const prev = cur[cur.length - 1];
       const split =
@@ -119,6 +136,36 @@ export function splitAtCuts(lines: CaptionLine[], cuts: Cut[]): CaptionLine[] {
     out.push(...pieces);
   }
   return changed ? dedupeIds(out) : lines;
+}
+
+const wordId = (w: Word) => `${w.start}|${w.end}|${w.text}`;
+
+/**
+ * After the cuts or the "Background voices" setting changed (back from captions to cut review): lines
+ * whose words are all still foreground are kept as they are (edits and nudges included); the other lines'
+ * foreground words, and words no longer background, are grouped afresh between them (edits on a line
+ * that lost words are lost). Then lines crossing an approved cut are split (splitAtCuts). Returns `lines`
+ * itself when nothing changes.
+ */
+export function refreshLines(lines: CaptionLine[], words: Word[], cuts: Cut[], backgroundBelowDb: number | null): CaptionLine[] {
+  const fg = foregroundWords([...words].sort((a, b) => a.start - b.start), backgroundBelowDb);
+  const fgIds = new Set(fg.map(wordId));
+  const kept = lines.filter((l) => l.words.every((x) => fgIds.has(wordId(x))));
+  const inKept = new Set(kept.flatMap((l) => l.words.map(wordId)));
+  if (kept.length === lines.length && fg.every((x) => inKept.has(wordId(x)))) return splitAtCuts(lines, cuts);
+  // Loose words are grouped in runs between kept words, so a new line never spans a kept one.
+  const fresh: CaptionLine[] = [];
+  let run: Word[] = [];
+  const flush = () => {
+    if (run.length) fresh.push(...groupWords(run, cuts));
+    run = [];
+  };
+  for (const x of fg) {
+    if (inKept.has(wordId(x))) flush();
+    else run.push(x);
+  }
+  flush();
+  return splitAtCuts(dedupeIds([...kept, ...fresh].sort((a, b) => a.start - b.start)), cuts);
 }
 
 /** Merges a line with the one after it; no-op for the last line. */

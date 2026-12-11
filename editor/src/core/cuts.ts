@@ -221,3 +221,22 @@ export function clampToWords(words: Span[], cut: Range, start: number, end: numb
   if (lo >= hi) return { start, end };
   return { start: Math.max(start, lo), end: Math.min(end, hi) };
 }
+
+/**
+ * The share (0..1) of `r` that lies inside `ranges` (sorted, non-overlapping), e.g. how much of a cut is
+ * background voices. A zero-length `r` is 1 when inside one of them, else 0.
+ */
+export function coveredFraction(r: Range, ranges: Range[]): number {
+  const len = r.end - r.start;
+  if (len <= 0) return ranges.some((x) => r.start >= x.start && r.start < x.end) ? 1 : 0;
+  // Binary search for the first range ending after r.start.
+  let lo = 0;
+  for (let hi = ranges.length; lo < hi; ) {
+    const m = (lo + hi) >> 1;
+    if (ranges[m].end <= r.start) lo = m + 1;
+    else hi = m;
+  }
+  let inside = 0;
+  for (let i = lo; i < ranges.length && ranges[i].start < r.end; i++) inside += Math.min(r.end, ranges[i].end) - Math.max(r.start, ranges[i].start);
+  return Math.max(0, Math.min(1, inside / len));
+}

@@ -7,8 +7,10 @@ import {
   editText,
   groupWords,
   linesForOutput,
+  isBackgroundWord,
   mergeWithNext,
   nudge,
+  refreshLines,
   splitAtCuts,
   splitLine,
   type Word,
@@ -253,5 +255,62 @@ describe("splitAtCuts (cuts changed after captions)", () => {
   it("an edited line whose word count changed keeps all its text on the first piece", () => {
     const edited = editText(lines, lines[0].id, "Hello");
     expect(splitAtCuts(edited, [cut(0.27, 0.38)]).slice(0, 2).map((l) => l.text)).toEqual(["Hello", "b c"]);
+  });
+});
+
+describe("background words (quiet voices behind the main talker)", () => {
+  const lw = (text: string, start: number, end: number, db?: number): Word => ({ text, start, end, ...(db === undefined ? {} : { db }) });
+  // Main talker at -10 dB says a b c; a background voice at -30 dB says x y; then d e f.
+  const words = [
+    lw("a", 0, 0.25, -10),
+    lw("b", 0.4, 0.65, -10),
+    lw("c", 0.8, 1.05, -11),
+    lw("x", 2, 2.25, -30),
+    lw("y", 2.4, 2.65, -29),
+    lw("d", 4, 4.25, -10),
+    lw("e", 4.4, 4.65, -10),
+    lw("f", 4.8, 5.05, -10),
+  ];
+  const below = -22; // main level -10 minus the 12 dB default
+
+  it("a word is background when its loudness is below the background level; no loudness or Off never is", () => {
+    expect(isBackgroundWord(lw("x", 0, 1, -22.01), below)).toBe(true);
+    expect(isBackgroundWord(lw("x", 0, 1, -22), below)).toBe(false);
+    expect(isBackgroundWord(lw("x", 0, 1), below)).toBe(false);
+    expect(isBackgroundWord(lw("x", 0, 1, -30), null)).toBe(false);
+  });
+
+  it("groupWords leaves background words out of the lines", () => {
+    const lines = groupWords(words, [], undefined, below);
+    expect(lines.map((l) => l.text)).toEqual(["a b c", "d e f"]);
+    expect(groupWords(words, [], undefined, null).map((l) => l.text)).toEqual(["a b c", "x y", "d e f"]);
+  });
+
+  it("refreshLines keeps the lines (and their edits) when the background words are unchanged", () => {
+    const lines = editText(groupWords(words, [], undefined, below), "l0", "A B C");
+    expect(refreshLines(lines, words, [], below)).toBe(lines);
+  });
+
+  it("refreshLines restores background words when the setting is lowered or Off, keeping other lines' edits", () => {
+    const lines = editText(groupWords(words, [], undefined, below), "l0", "A B C");
+    const out = refreshLines(lines, words, [], null);
+    expect(out.map((l) => l.text)).toEqual(["A B C", "x y", "d e f"]);
+    expect(out[0]).toBe(lines[0]);
+    expect(new Set(out.map((l) => l.id)).size).toBe(3);
+  });
+
+  it("refreshLines takes words that became background out (a line left empty goes)", () => {
+    const lines = groupWords(words, [], undefined, null);
+    const out = refreshLines(lines, words, [], below);
+    expect(out.map((l) => l.text)).toEqual(["a b c", "d e f"]);
+  });
+
+  it("refreshLines regroups a line that lost some words, and splits at new approved cuts", () => {
+    // One line "c x y" (main + background) can only come from Off; at -22 c stays, x y go.
+    const mixed = groupWords([words[2], words[3], words[4]], [], { maxWords: 3, maxDur: 3 }, null);
+    const out = refreshLines(mixed, [words[2], words[3], words[4]], [], below);
+    expect(out.map((l) => l.text)).toEqual(["c"]);
+    const lines = groupWords(words, [], undefined, below);
+    expect(refreshLines(lines, words, [cut(0.27, 0.38)], below).map((l) => l.text)).toEqual(["a", "b c", "d e f"]);
   });
 });

@@ -1,5 +1,5 @@
 import { guardWords, outputDuration, type Cut } from "./cuts";
-import { groupWords, splitAtCuts, type CaptionLine, type Word } from "./captions";
+import { foregroundWords, groupWords, isBackgroundWord, refreshLines, type CaptionLine, type Word } from "./captions";
 import type { Range } from "./types";
 
 export type Step =
@@ -21,6 +21,13 @@ export type CaptionStyle = {
   accent: string;
 };
 
+/**
+ * `background`: sound this many dB below the main talker is "background voices" (6–30), or null (Off).
+ */
+export type Settings = { minPause: number; padding: number; sensitivity: number; background: number | null };
+
+export const DEFAULT_BACKGROUND = 12;
+
 export type Job = {
   key: string;
   name: string;
@@ -35,8 +42,13 @@ export type Job = {
   duration?: number;
   /** False when analysis found no (decodable) audio track: nothing to cut or caption. Unset before analysis. */
   hasAudio?: boolean;
-  settings: { minPause: number; padding: number; sensitivity: number };
+  settings: Settings;
   cuts: Cut[];
+  /**
+   * The main talker's level (dBFS) at the current sensitivity, from the analysis. Saved, so background
+   * words are still known after a reload, when the loudness windows aren't in memory.
+   */
+  mainDb?: number;
   loudness?: number[];
   words?: Word[];
   /** Source-time ranges transcription had to skip (audio that couldn't be read or transcribed): no captions there. */
@@ -87,7 +99,7 @@ export function newJob(f: FileId): Job {
     step: "queued",
     pendingHeavy: "analyzing",
     progress: 0,
-    settings: { minPause: 3.0, padding: 0.25, sensitivity: 0.5 },
+    settings: { minPause: 3.0, padding: 0.25, sensitivity: 0.5, background: DEFAULT_BACKGROUND },
     cuts: [],
     style: { preset: "bold-pop", size: 7, y: 0.8, color: "#ffffff", accent: "#ffd400" },
     needsFile: false,
@@ -115,13 +127,36 @@ export function nothingToExport(job: Job): boolean {
   return job.duration !== undefined && outputDuration(job.cuts, job.duration) <= 0;
 }
 
+/** A job saved before a setting existed gets its default (same object when nothing is missing). */
+export function withSettingDefaults(job: Job): Job {
+  if (job.settings.background !== undefined) return job;
+  return { ...job, settings: { ...job.settings, background: DEFAULT_BACKGROUND } };
+}
+
+/** Below this loudness a word is background (main level minus the setting); null when Off or unknown. */
+export function backgroundBelowDb(job: Job): number | null {
+  const bg = job.settings.background === undefined ? DEFAULT_BACKGROUND : job.settings.background;
+  return bg === null || job.mainDb === undefined ? null : job.mainDb - bg;
+}
+
+/** The job's words that aren't background: what captions show and what the word guard protects. */
+export function mainWords(job: Job): Word[] {
+  return foregroundWords(job.words ?? [], backgroundBelowDb(job));
+}
+
+/** How many of the job's words are background voices (kept on the job, left out of the captions). */
+export function backgroundWordCount(job: Job): number {
+  const below = backgroundBelowDb(job);
+  return (job.words ?? []).filter((w) => isBackgroundWord(w, below)).length;
+}
+
 /**
  * The word guard for a job with words: no cut covers a word (see guardWords; the job's min pause and
- * padding apply). Returns the same object when nothing changes.
+ * padding apply). Background words don't count. Returns the same object when nothing changes.
  */
 export function withWordGuard(job: Job): Job {
   if (!job.words?.length) return job;
-  const cuts = guardWords(job.cuts, job.words, job.settings.minPause, job.settings.padding, job.duration);
+  const cuts = guardWords(job.cuts, mainWords(job), job.settings.minPause, job.settings.padding, job.duration);
   return cuts.length === job.cuts.length && cuts.every((c, i) => c === job.cuts[i]) ? job : { ...job, cuts };
 }
 
@@ -159,10 +194,12 @@ export function advance(job: Job, event: JobEvent): Job {
     case "submitCuts":
       if (job.step !== "review-cuts" || job.hasAudio === false || nothingToExport(job)) return bad(job, ev);
       // Already transcribed (back from captions): the words cover the whole original timeline, so no
-      // re-transcribe; lines that now cross a cut are split there, the rest keep their edits.
+      // re-transcribe; lines that now cross a cut are split there, the rest keep their edits. Words that
+      // became background (or stopped being so) leave (or rejoin) the lines.
       if (job.words) {
         const guarded = withWordGuard(job);
-        const lines = job.lines ? splitAtCuts(job.lines, guarded.cuts) : groupWords(job.words, guarded.cuts);
+        const below = backgroundBelowDb(job);
+        const lines = job.lines ? refreshLines(job.lines, job.words, guarded.cuts, below) : groupWords(job.words, guarded.cuts, undefined, below);
         return { ...guarded, step: "review-captions", pendingHeavy: null, lines };
       }
       return { ...job, pendingHeavy: "transcribing" };

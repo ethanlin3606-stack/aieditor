@@ -1,7 +1,8 @@
 // Cut review: loudness wave + timeline with draggable cut edges, live settings, summary and the cut list.
-import { clampToWords, outputDuration, reproposeCuts, setEdges, setState, type Cut, type CutState } from "../core/cuts";
-import { nothingToExport, type Job } from "../core/queue";
-import { detectSilences, type SilenceAnalysis } from "../core/silence";
+import { clampToWords, coveredFraction, outputDuration, reproposeCuts, setEdges, setState, type Cut, type CutState } from "../core/cuts";
+import { mainWords, nothingToExport, type Job, type Settings } from "../core/queue";
+import { backgroundRanges, quietRanges, talkerLevels, type SilenceAnalysis } from "../core/silence";
+import type { Range } from "../core/types";
 import { fmtDur, fmtTime, h } from "./dom";
 import type { Player } from "./player";
 
@@ -35,11 +36,37 @@ export const ALL_CUT = "Everything is cut, so there is nothing to export. Declin
 const NUDGE = 0.05;
 const WAVE_FLOOR_DB = -60;
 
-type Slider = { key: keyof Job["settings"]; label: string; min: number; max: number; step: number; fmt: (v: number) => string };
+/** The "Background voices" slider's last position (past 30 dB) is Off. */
+const BACKGROUND_OFF_POS = 31;
+/** A cut whose span is at least this share background voices is labelled so in the list. */
+const MOSTLY = 0.5;
+
+type Slider = {
+  key: keyof Settings;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  fmt: (v: number | null) => string;
+  /** Slider position for a setting value, and back (default: the same number). */
+  toPos?: (v: number | null) => number;
+  fromPos?: (p: number) => number | null;
+};
+const num = (v: number | null) => v ?? 0;
 const SLIDERS: Slider[] = [
-  { key: "minPause", label: "Min pause", min: 0.2, max: 10, step: 0.05, fmt: (v) => `${v.toFixed(2)} s` },
-  { key: "padding", label: "Padding", min: 0, max: 1, step: 0.01, fmt: (v) => `${v.toFixed(2)} s` },
-  { key: "sensitivity", label: "Sensitivity", min: 0, max: 1, step: 0.05, fmt: (v) => `${Math.round(v * 100)}%` },
+  { key: "minPause", label: "Min pause", min: 0.2, max: 10, step: 0.05, fmt: (v) => `${num(v).toFixed(2)} s` },
+  { key: "padding", label: "Padding", min: 0, max: 1, step: 0.01, fmt: (v) => `${num(v).toFixed(2)} s` },
+  { key: "sensitivity", label: "Sensitivity", min: 0, max: 1, step: 0.05, fmt: (v) => `${Math.round(num(v) * 100)}%` },
+  {
+    key: "background",
+    label: "Background voices",
+    min: 6,
+    max: BACKGROUND_OFF_POS,
+    step: 1,
+    fmt: (v) => (v === null ? "Off" : `${v} dB quieter`),
+    toPos: (v) => (v === null ? BACKGROUND_OFF_POS : v),
+    fromPos: (p) => (p >= BACKGROUND_OFF_POS ? null : p),
+  },
 ];
 
 export class CutReview {
@@ -49,20 +76,24 @@ export class CutReview {
   private readonly wave: HTMLCanvasElement;
   private readonly timeline: HTMLElement;
   private readonly playhead: HTMLElement;
+  private readonly bgLane: HTMLCanvasElement;
   private readonly blocks = new Map<string, HTMLElement>();
   private readonly rows = new Map<string, HTMLLIElement>();
   private readonly list: HTMLUListElement;
   private readonly summary: HTMLElement;
   private readonly capNote: HTMLElement;
   private readonly sliderNote: HTMLElement;
-  private readonly inputs = new Map<keyof Job["settings"], { input: HTMLInputElement; value: HTMLElement }>();
+  private readonly inputs = new Map<keyof Settings, { input: HTMLInputElement; value: HTMLElement }>();
+  private readonly legend: HTMLElement;
+  /** Background stretches for the current analysis and settings (recomputed only when those change). */
+  private bg: { a: AnalysisData; sensitivity: number; background: number | null; ranges: Range[] } | null = null;
   private readonly nextBtn: HTMLButtonElement;
   private readonly skipBtn: HTMLButtonElement;
   private readonly gateNote: HTMLElement;
   private readonly resize: ResizeObserver;
   private dragging = false;
   /** Slider values not yet applied: input events are coalesced to one re-proposal per animation frame. */
-  private pendingSettings: Partial<Job["settings"]> | null = null;
+  private pendingSettings: Partial<Settings> | null = null;
   private settingsFrame = 0;
 
   constructor(
@@ -73,7 +104,8 @@ export class CutReview {
     this.job = job;
     this.wave = h("canvas", { class: "wave", "aria-hidden": "true" });
     this.playhead = h("div", { class: "playhead" });
-    this.timeline = h("div", { class: "timeline", role: "group", "aria-label": "Cuts on the timeline" }, this.playhead);
+    this.bgLane = h("canvas", { class: "bg-lane", "aria-hidden": "true" });
+    this.timeline = h("div", { class: "timeline", role: "group", "aria-label": "Cuts on the timeline" }, this.bgLane, this.playhead);
     this.timeline.addEventListener("click", (e) => {
       if ((e.target as Element).closest(".handle")) return;
       const block = (e.target as Element).closest<HTMLElement>(".cut-block");
@@ -81,16 +113,26 @@ export class CutReview {
       else this.player.seek(this.timeAt(e.clientX));
     });
 
-    const settings = h("div", { class: "settings" });
+    const settings = h("div", { class: "settings cut-settings" });
     for (const s of SLIDERS) {
       const value = h("b", {});
       const input = h("input", { type: "range", min: s.min, max: s.max, step: s.step, "aria-label": s.label });
-      input.addEventListener("input", () => this.changeSetting(s.key, Number(input.value)));
+      input.addEventListener("input", () => {
+        const p = Number(input.value);
+        this.changeSetting(s.key, s.fromPos ? s.fromPos(p) : p);
+      });
       settings.append(h("label", {}, h("span", {}, `${s.label} `, value), input));
       this.inputs.set(s.key, { input, value });
     }
     this.sliderNote = h("p", { class: "note", hidden: true });
     settings.append(this.sliderNote);
+    this.legend = h(
+      "p",
+      { class: "legend", hidden: true },
+      h("span", { class: "swatch bg-swatch", "aria-hidden": "true" }),
+      "Background voices",
+      h("small", {}, " (quiet talking behind the main talker; counted as dead space)"),
+    );
 
     this.summary = h("div", { class: "summary", "aria-live": "polite" });
     this.capNote = h("div", { class: "notice warn", hidden: true });
@@ -108,6 +150,7 @@ export class CutReview {
       "div",
       { class: "review" },
       h("div", { class: "track" }, this.wave, this.timeline),
+      this.legend,
       settings,
       this.summary,
       this.gateNote,
@@ -142,8 +185,9 @@ export class CutReview {
       ),
     );
     this.el.style.display = "contents";
-    this.resize = new ResizeObserver(() => this.drawWave());
+    this.resize = new ResizeObserver(() => (this.drawWave(), this.drawBackground()));
     this.resize.observe(this.wave);
+    this.resize.observe(this.bgLane);
     this.player.onTime = (t) => this.movePlayhead(t);
     this.render(job);
   }
@@ -157,7 +201,9 @@ export class CutReview {
 
   render(job: Job): void {
     const waveChanged = job.loudness !== this.job.loudness;
+    const durChanged = job.duration !== this.job.duration;
     this.job = job;
+    if (this.updateBackground() || durChanged) this.drawBackground();
     if (!job.cuts.some((c) => c.id === this.selected)) this.selected = job.cuts[0]?.id ?? null;
     if (waveChanged) this.drawWave();
     if (!this.dragging) this.renderBlocks();
@@ -212,7 +258,28 @@ export class CutReview {
     this.rows.get(id)?.scrollIntoView({ block: "nearest" });
   }
 
-  private changeSetting(key: keyof Job["settings"], value: number): void {
+  /**
+   * Recomputes the background stretches when the analysis or the settings that decide them changed.
+   * Returns whether they changed (the band is redrawn then).
+   */
+  private updateBackground(): boolean {
+    const a = this.host.analysis(this.job.key);
+    const { sensitivity, background } = this.job.settings;
+    const cur = this.bg;
+    if (!a) {
+      this.bg = null;
+      return cur !== null;
+    }
+    if (cur && cur.a === a && cur.sensitivity === sensitivity && cur.background === background) return false;
+    this.bg = { a, sensitivity, background, ranges: backgroundRanges(a, talkerLevels(a, sensitivity, background)) };
+    return true;
+  }
+
+  private bgRanges(): Range[] {
+    return this.bg?.ranges ?? [];
+  }
+
+  private changeSetting<K extends keyof Settings>(key: K, value: Settings[K]): void {
     this.pendingSettings = { ...this.pendingSettings, [key]: value };
     this.settingsFrame ||= requestAnimationFrame(() => this.applySettings());
   }
@@ -232,8 +299,10 @@ export class CutReview {
     const a = this.host.analysis(job.key);
     if (!patch || !a || job.duration === undefined) return;
     const settings = { ...job.settings, ...patch };
-    const silences = detectSilences(a.db, a.windowSec, { minPause: settings.minPause, sensitivity: settings.sensitivity, floorDb: a.floorDb });
-    this.host.update({ ...job, settings, cuts: reproposeCuts(job.cuts, silences, job.duration, settings.padding) });
+    // One pass over the windows; the floor and the loudness histogram are cached per analysis.
+    const silences = quietRanges(a, settings);
+    const mainDb = talkerLevels(a, settings.sensitivity, settings.background).mainDb ?? undefined;
+    this.host.update({ ...job, settings, mainDb, cuts: reproposeCuts(job.cuts, silences, job.duration, settings.padding) });
   }
 
   private onListClick(e: Event): void {
@@ -271,9 +340,9 @@ export class CutReview {
     }
   }
 
-  /** Once there are words, a dragged or nudged edge stops at the nearest word (see core/cuts). */
+  /** Once there are words, a dragged or nudged edge stops at the nearest word, background ones aside (see core/cuts). */
   private clamp(cut: Cut, start: number, end: number): { start: number; end: number } {
-    const words = this.job.words;
+    const words = mainWords(this.job);
     return words?.length ? clampToWords(words, cut, start, end) : { start, end };
   }
 
@@ -284,10 +353,12 @@ export class CutReview {
     for (const s of SLIDERS) {
       const { input, value } = this.inputs.get(s.key)!;
       const v = this.job.settings[s.key];
-      if (document.activeElement !== input) input.value = String(v);
+      if (document.activeElement !== input) input.value = String(s.toPos ? s.toPos(v) : v);
       input.disabled = !hasDb;
       value.textContent = s.fmt(v);
+      input.setAttribute("aria-valuetext", s.fmt(v));
     }
+    this.legend.hidden = !this.bgRanges().length;
     const note = hasDb ? null : this.host.sliderNote(this.job.key);
     this.sliderNote.hidden = !note;
     this.sliderNote.textContent = note ?? "";
@@ -432,10 +503,49 @@ export class CutReview {
       row.dataset.state = cut.state;
       row.dataset.selected = String(cut.id === this.selected);
       const label = row.querySelector(".cut-label") as HTMLElement;
-      label.replaceChildren(h("b", {}, `#${n}`), `${fmtTime(cut.start, 2)}–${fmtTime(cut.end, 2)} (${(cut.end - cut.start).toFixed(2)} s)`);
+      const background = coveredFraction(cut, this.bgRanges()) >= MOSTLY;
+      row.dataset.background = String(background);
+      label.replaceChildren(
+        h("b", {}, `#${n}`),
+        `${fmtTime(cut.start, 2)}–${fmtTime(cut.end, 2)} (${(cut.end - cut.start).toFixed(2)} s)`,
+        ...(background ? [h("span", { class: "cut-tag" }, "background voices")] : []),
+      );
       row.querySelector(".approve")!.setAttribute("aria-pressed", String(cut.state === "approved"));
       row.querySelector(".decline")!.setAttribute("aria-pressed", String(cut.state === "declined"));
     });
+  }
+
+  /** Background stretches as a hatched band on the timeline, behind the cuts (see the legend). */
+  private drawBackground(): void {
+    const c = this.bgLane;
+    const ranges = this.bgRanges();
+    c.dataset.stretches = String(ranges.length);
+    const rect = c.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    c.width = Math.max(1, Math.round(rect.width * dpr));
+    c.height = Math.max(1, Math.round(rect.height * dpr));
+    const ctx = c.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, c.width, c.height);
+    const d = this.job.duration || 0;
+    if (!ranges.length || d <= 0) return;
+    const color = getComputedStyle(c).getPropertyValue("--bg-voice").trim() || "#3f8fd2";
+    const tile = document.createElement("canvas");
+    tile.width = tile.height = Math.max(4, Math.round(8 * dpr));
+    const t = tile.getContext("2d");
+    if (t) {
+      t.fillStyle = t.strokeStyle = color;
+      t.globalAlpha = 0.3;
+      t.fillRect(0, 0, tile.width, tile.height);
+      t.globalAlpha = 0.9;
+      t.lineWidth = Math.max(1, dpr);
+      t.beginPath();
+      t.moveTo(0, tile.height);
+      t.lineTo(tile.width, 0);
+      t.stroke();
+    }
+    ctx.fillStyle = ctx.createPattern(tile, "repeat") ?? color;
+    for (const r of ranges) ctx.fillRect((r.start / d) * c.width, 0, Math.max(1, ((r.end - r.start) / d) * c.width), c.height);
   }
 
   private drawWave(): void {

@@ -1,5 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { advance, jobKey, newJob, nextHeavy, nothingToExport, rekey, restoreCandidate, withWordGuard, type Job } from "./queue";
+import {
+  advance,
+  backgroundBelowDb,
+  backgroundWordCount,
+  jobKey,
+  newJob,
+  nextHeavy,
+  nothingToExport,
+  rekey,
+  restoreCandidate,
+  withSettingDefaults,
+  withWordGuard,
+  type Job,
+} from "./queue";
 
 const f = (name: string, size = 100) => ({ name, size, lastModified: 1 });
 const mk = (n: string) => newJob(f(n));
@@ -17,7 +30,7 @@ describe("newJob", () => {
     const j = mk("a");
     expect(j.step).toBe("queued");
     expect(j.pendingHeavy).toBe("analyzing");
-    expect(j.settings).toEqual({ minPause: 3.0, padding: 0.25, sensitivity: 0.5 });
+    expect(j.settings).toEqual({ minPause: 3.0, padding: 0.25, sensitivity: 0.5, background: 12 });
     expect(j.style).toEqual({ preset: "bold-pop", size: 7, y: 0.8, color: "#ffffff", accent: "#ffd400" });
     expect(j.needsFile).toBe(false);
   });
@@ -232,7 +245,7 @@ describe("withWordGuard", () => {
   it("uses the job's min pause and padding", () => {
     const j: Job = {
       ...reviewCuts("a"),
-      settings: { minPause: 1, padding: 0.1, sensitivity: 0.5 },
+      settings: { minPause: 1, padding: 0.1, sensitivity: 0.5, background: 12 },
       words: [{ text: "x", start: 2, end: 2.5 }],
       cuts: [{ id: "c", start: 1, end: 5, state: "pending", edited: false }],
     };
@@ -243,5 +256,54 @@ describe("withWordGuard", () => {
   it("keeps the job object when no cut covers a word", () => {
     const j: Job = { ...reviewCuts("a"), words: [{ text: "x", start: 2, end: 2.5 }], cuts: [{ id: "c", start: 3, end: 7, state: "pending", edited: false }] };
     expect(withWordGuard(j)).toBe(j);
+  });
+});
+
+describe("background voices", () => {
+  // Main talker at -10 dB; a background word at -30 dB sits in the pause between "a" and "b".
+  const words = [
+    { text: "a", start: 1, end: 1.3, db: -10 },
+    { text: "x", start: 3, end: 3.3, db: -30 },
+    { text: "b", start: 6, end: 6.3, db: -10 },
+  ];
+  const withWords = (background: number | null): Job => ({
+    ...reviewCuts("a"),
+    mainDb: -10,
+    settings: { ...reviewCuts("a").settings, background },
+    words,
+    cuts: [{ id: "c", start: 1.55, end: 5.75, state: "pending", edited: false }],
+  });
+
+  it("saved jobs without the setting get the default (12 dB); others keep theirs", () => {
+    const old = { ...mk("a"), settings: { minPause: 1, padding: 0.1, sensitivity: 0.2 } } as unknown as Job;
+    expect(withSettingDefaults(old).settings).toEqual({ minPause: 1, padding: 0.1, sensitivity: 0.2, background: 12 });
+    const off = { ...mk("a"), settings: { ...mk("a").settings, background: null } };
+    expect(withSettingDefaults(off)).toBe(off);
+  });
+
+  it("the background level is the main level minus the setting; Off or no main level gives null", () => {
+    expect(backgroundBelowDb(withWords(12))).toBe(-22);
+    expect(backgroundBelowDb(withWords(null))).toBeNull();
+    expect(backgroundBelowDb({ ...withWords(12), mainDb: undefined })).toBeNull();
+  });
+
+  it("the word guard ignores background words", () => {
+    expect(withWordGuard(withWords(12)).cuts[0]).toMatchObject({ start: 1.55, end: 5.75 });
+    // Off: "x" is speech; the cut shrinks to the pause after it (padding kept).
+    expect(withWordGuard(withWords(null)).cuts[0].start).toBeCloseTo(3.55);
+  });
+
+  it("counts the words left out of the captions", () => {
+    expect(backgroundWordCount(withWords(12))).toBe(1);
+    expect(backgroundWordCount(withWords(null))).toBe(0);
+  });
+
+  it("captions leave background words out; lowering the setting after Back to cuts restores them", () => {
+    let j = advance(withWords(12), { type: "submitCuts" }); // has words: straight to captions
+    expect(j.lines?.map((l) => l.text)).toEqual(["a", "b"]);
+    j = advance(j, { type: "backToCuts" });
+    j = advance({ ...j, settings: { ...j.settings, background: 30 }, cuts: [] }, { type: "submitCuts" });
+    expect(j.lines?.map((l) => l.text)).toEqual(["a", "x", "b"]);
+    expect(j.words).toEqual(words); // never dropped from the job
   });
 });

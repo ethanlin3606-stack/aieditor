@@ -13,6 +13,15 @@ if [ ! -f gaps.mp4 ]; then
       -c:v libx264 -pix_fmt yuv420p -preset veryfast -c:a aac -b:a 128k -shortest gaps.mp4
 fi
 
+# background.mp4: 12 s, 440 Hz tone: main talker (loud) at 0-2 and 6-8 s, the same tone 15 dB quieter
+# (a background voice) at 2-6 s, silence at 8-12 s.
+if [ ! -f background.mp4 ]; then
+  $FF -f lavfi -i "testsrc2=size=320x240:rate=30:duration=12" \
+      -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=12" \
+      -af "volume=0.5,volume=enable='between(t,2,6)':volume=-15dB,volume=enable='between(t,8,12)':volume=0" \
+      -c:v libx264 -pix_fmt yuv420p -preset veryfast -c:a aac -b:a 128k -shortest background.mp4
+fi
+
 # noaudio.mp4: 3 s video, no audio track.
 if [ ! -f noaudio.mp4 ]; then
   $FF -f lavfi -i "testsrc2=size=320x240:rate=30:duration=3" \

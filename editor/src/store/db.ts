@@ -1,4 +1,4 @@
-import { isHeavy, stepBefore, type Job } from "../core/queue";
+import { isHeavy, stepBefore, withSettingDefaults, type Job } from "../core/queue";
 
 const DB_NAME = "ai-editor";
 const STORE = "jobs";
@@ -111,7 +111,7 @@ export async function deleteJob(key: string): Promise<void> {
 export async function loadJobs(): Promise<Job[]> {
   const jobs = await tx<Job[]>("readonly", (s) => s.getAll());
   return jobs.map((j) => {
-    const base = { ...j, needsFile: true };
+    const base = { ...withSettingDefaults(j), needsFile: true };
     // A reload interrupts heavy work: step back so it re-runs.
     if (isHeavy(j.step)) return { ...base, step: stepBefore[j.step], pendingHeavy: j.step, progress: 0 };
     return base;
