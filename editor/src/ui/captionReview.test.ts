@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { asrLabel, skippedText, splitIndex, trackAsr } from "./captionReview";
+import { asrLabel, backgroundHeading, skippedText, splitIndex, trackAsr } from "./captionReview";
 
 describe("trackAsr", () => {
   it("keeps the max so far within a phase (per-file download progress can go backwards)", () => {
@@ -45,5 +45,13 @@ describe("skippedText", () => {
     expect(skippedText({ start: 90, end: 120 })).toBe("No captions for 1:30–2:00 (that part couldn't be transcribed).");
     expect(skippedText({ start: 29.5, end: 58.5 })).toBe("No captions for 0:29–0:59 (that part couldn't be transcribed).");
     expect(skippedText({ start: 3600, end: 3605.2 })).toBe("No captions for 60:00–60:06 (that part couldn't be transcribed).");
+  });
+});
+
+describe("backgroundHeading", () => {
+  it("says how many words were left out as background voices, with no slider advice", () => {
+    expect(backgroundHeading(1)).toBe("1 word was left out as a background voice. Keep it if it is the main talker's speech.");
+    expect(backgroundHeading(3)).toBe("3 words were left out as background voices. Keep any that are the main talker's speech.");
+    expect(backgroundHeading(3)).not.toMatch(/slider/i);
   });
 });

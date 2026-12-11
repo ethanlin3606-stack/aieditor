@@ -1,7 +1,7 @@
 // Caption review: speech-model / transcription progress, then the caption lines (edit, split, merge,
 // nudge), the style picker and the export / skip actions. The preview is the shared Player.
 import { canMerge, captionAt, editText, mergeWithNext, nudge, splitLine, type CaptionLine } from "../core/captions";
-import { nothingToExport, type CaptionStyle, type Job } from "../core/queue";
+import { backgroundWords, nothingToExport, type CaptionStyle, type Job } from "../core/queue";
 import type { Range } from "../core/types";
 import type { AsrProgress } from "../asr/client";
 import { loadCaptionFont } from "./captionFont";
@@ -22,6 +22,8 @@ export type CaptionHost = {
   exportJob(key: string, captions: boolean): void;
   /** Back to cut review; the captions are kept (no re-transcribe) and split where a new cut crosses a line. */
   backToCuts(key: string): void;
+  /** Keeps background words (by start time): shown in captions and protected from cuts. */
+  keepWords(key: string, starts: number[]): void;
 };
 
 const NUDGE = 0.1;
@@ -61,6 +63,13 @@ export function skippedText(r: Range): string {
   return `No captions for ${clock(r.start)}–${clock(r.end, true)} (that part couldn't be transcribed).`;
 }
 
+/** The heading over the words left out of the captions as background voices (kept on the job). */
+export function backgroundHeading(n: number): string {
+  return n === 1
+    ? "1 word was left out as a background voice. Keep it if it is the main talker's speech."
+    : `${n} words were left out as background voices. Keep any that are the main talker's speech.`;
+}
+
 type Preset = CaptionStyle["preset"];
 const PRESETS: { id: Preset; label: string }[] = [
   { id: "bold-pop", label: "Bold pop" },
@@ -95,6 +104,10 @@ export class CaptionReview {
   private readonly skipBtn: HTMLButtonElement;
   private readonly emptyNote: HTMLElement;
   private readonly skippedNote: HTMLElement;
+  private readonly backgroundNote: HTMLElement;
+  private readonly backgroundHead: HTMLElement;
+  private readonly backgroundList: HTMLUListElement;
+  private backgroundShown = "";
   private skippedShown = "";
   private sought = false;
 
@@ -144,6 +157,23 @@ export class CaptionReview {
     this.list.addEventListener("click", (e) => this.onListClick(e));
     this.list.addEventListener("input", (e) => this.onListInput(e));
     this.skippedNote = h("div", { class: "notice warn skipped", hidden: true });
+    this.backgroundHead = h("p", {});
+    this.backgroundList = h("ul", { class: "bg-word-list" });
+    this.backgroundList.addEventListener("click", (e) => {
+      const btn = (e.target as Element).closest<HTMLButtonElement>("button[data-start]");
+      if (btn) this.host.keepWords(this.job.key, [Number(btn.dataset.start)]);
+    });
+    this.backgroundNote = h(
+      "section",
+      { class: "notice background-words", hidden: true, "aria-label": "Words left out as background voices" },
+      h(
+        "div",
+        { class: "bg-word-head" },
+        this.backgroundHead,
+        h("button", { type: "button", class: "keep-all", onclick: () => this.host.keepWords(this.job.key, backgroundWords(this.job).map((w) => w.start)) }, "Keep all"),
+      ),
+      this.backgroundList,
+    );
     this.linesSection = h("section", { class: "cuts captions", "aria-label": "Caption lines" }, h("h2", {}, "Captions ", this.count), this.list);
 
     this.capNote = h("div", { class: "notice warn", hidden: true });
@@ -157,6 +187,7 @@ export class CaptionReview {
       this.progress,
       style,
       this.skippedNote,
+      this.backgroundNote,
       this.linesSection,
       this.capNote,
       this.emptyNote,
@@ -215,6 +246,22 @@ export class CaptionReview {
       this.skippedNote.replaceChildren(...shown.map((t) => h("p", {}, t)));
     }
     this.skippedNote.hidden = !shown.length;
+    // Words left out as background voices: each listed with its time (as text), with Keep / Keep all.
+    const bg = transcribing ? [] : backgroundWords(job);
+    const sig = bg.map((w) => `${w.start}|${w.text}`).join("\n");
+    if (sig !== this.backgroundShown) {
+      this.backgroundShown = sig;
+      this.backgroundHead.textContent = bg.length ? backgroundHeading(bg.length) : "";
+      this.backgroundList.replaceChildren(
+        ...bg.map((w) => {
+          const time = fmtTime(w.start);
+          const btn = h("button", { type: "button", "aria-label": `Keep “${w.text}” at ${time}` }, "Keep");
+          btn.dataset.start = String(w.start);
+          return h("li", {}, h("span", { class: "bg-word-time" }, time), h("span", { class: "bg-word-text" }, w.text), btn);
+        }),
+      );
+    }
+    this.backgroundNote.hidden = !bg.length;
 
     const lines = job.lines ?? [];
     this.linesSection.hidden = transcribing;

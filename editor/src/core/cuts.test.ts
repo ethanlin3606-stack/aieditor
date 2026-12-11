@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   proposeCuts, reproposeCuts, setState, setEdges, keptRanges,
-  outputDuration, toOutputTime, toSourceTime, guardWords, guardChanges, clampToWords, type Cut,
+  outputDuration, toOutputTime, toSourceTime, guardWords, guardChanges, clampToWords, coveredFraction, type Cut,
 } from "./cuts";
 
 const cut = (id: string, start: number, end: number, state: Cut["state"] = "pending", edited = false): Cut =>
@@ -206,5 +206,20 @@ describe("clampToWords", () => {
   it("clamps to [0, end of words] when there is no word on a side", () => {
     expect(clampToWords([], c, 0, 99)).toEqual({ start: 0, end: 99 });
     expect(clampToWords(words, cut("b", 6, 7), 5.2, 20)).toEqual({ start: 5.4, end: 20 });
+  });
+});
+
+describe("coveredFraction (is a cut mostly background voices?)", () => {
+  const bg = [{ start: 2, end: 6 }, { start: 8, end: 9 }];
+  it("is the share of the range inside the given ranges", () => {
+    expect(coveredFraction({ start: 2.25, end: 5.75 }, bg)).toBeCloseTo(1);
+    expect(coveredFraction({ start: 0, end: 4 }, bg)).toBeCloseTo(0.5);
+    expect(coveredFraction({ start: 5, end: 9 }, bg)).toBeCloseTo(0.5);
+    expect(coveredFraction({ start: 6, end: 8 }, bg)).toBe(0);
+    expect(coveredFraction({ start: 1, end: 3 }, [])).toBe(0);
+  });
+  it("a zero-length range counts as inside when it lies in one", () => {
+    expect(coveredFraction({ start: 3, end: 3 }, bg)).toBe(1);
+    expect(coveredFraction({ start: 7, end: 7 }, bg)).toBe(0);
   });
 });

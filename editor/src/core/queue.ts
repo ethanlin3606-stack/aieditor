@@ -1,5 +1,5 @@
 import { guardWords, outputDuration, type Cut } from "./cuts";
-import { groupWords, splitAtCuts, type CaptionLine, type Word } from "./captions";
+import { backgroundWordIds, groupWords, refreshLines, wordId, type CaptionLine, type Word, type WordBand } from "./captions";
 import type { Range } from "./types";
 
 export type Step =
@@ -21,6 +21,13 @@ export type CaptionStyle = {
   accent: string;
 };
 
+/**
+ * `background`: sound this many dB below the main talker is "background voices" (6–30), or null (Off).
+ */
+export type Settings = { minPause: number; padding: number; sensitivity: number; background: number | null };
+
+export const DEFAULT_BACKGROUND = 12;
+
 export type Job = {
   key: string;
   name: string;
@@ -35,8 +42,22 @@ export type Job = {
   duration?: number;
   /** False when analysis found no (decodable) audio track: nothing to cut or caption. Unset before analysis. */
   hasAudio?: boolean;
-  settings: { minPause: number; padding: number; sensitivity: number };
+  settings: Settings;
   cuts: Cut[];
+  /**
+   * The main talker's level (dBFS) at the current sensitivity, from the analysis. Saved, so background
+   * words are still known after a reload, when the loudness windows aren't in memory.
+   */
+  mainDb?: number;
+  /** The silence level (dBFS) at the current sensitivity, saved with mainDb: a word below it is never background. */
+  silenceDb?: number;
+  /** Start times of background words the user chose to keep: shown in captions and protected by the word guard. */
+  keptWords?: number[];
+  /**
+   * Set when a re-read measured the words of a job transcribed before background detection existed:
+   * its words are not classified until the user moves the Background voices slider on this job.
+   */
+  bgWordsPaused?: boolean;
   loudness?: number[];
   words?: Word[];
   /** Source-time ranges transcription had to skip (audio that couldn't be read or transcribed): no captions there. */
@@ -87,7 +108,7 @@ export function newJob(f: FileId): Job {
     step: "queued",
     pendingHeavy: "analyzing",
     progress: 0,
-    settings: { minPause: 3.0, padding: 0.25, sensitivity: 0.5 },
+    settings: { minPause: 3.0, padding: 0.25, sensitivity: 0.5, background: DEFAULT_BACKGROUND },
     cuts: [],
     style: { preset: "bold-pop", size: 7, y: 0.8, color: "#ffffff", accent: "#ffd400" },
     needsFile: false,
@@ -115,13 +136,83 @@ export function nothingToExport(job: Job): boolean {
   return job.duration !== undefined && outputDuration(job.cuts, job.duration) <= 0;
 }
 
+/** A job saved before a setting existed gets its default (same object when nothing is missing). */
+export function withSettingDefaults(job: Job): Job {
+  if (job.settings.background !== undefined) return job;
+  return { ...job, settings: { ...job.settings, background: DEFAULT_BACKGROUND } };
+}
+
+/** The loudness band of possible background words for this job; null when Off, paused or not yet known. */
+export function wordBand(job: Job): WordBand | null {
+  const bg = job.settings.background === undefined ? DEFAULT_BACKGROUND : job.settings.background;
+  if (bg === null || job.bgWordsPaused || job.mainDb === undefined || job.silenceDb === undefined) return null;
+  return { silenceDb: job.silenceDb, belowDb: job.mainDb - bg };
+}
+
+/** Words that are never background: kept by the user, or in a caption line whose text the user edited. */
+function pinnedIds(job: Job): Set<string> {
+  const kept = new Set(job.keptWords ?? []);
+  const ids = new Set((job.words ?? []).filter((w) => kept.has(w.start)).map(wordId));
+  for (const l of job.lines ?? []) if (l.text !== l.words.map((w) => w.text).join(" ")) for (const w of l.words) ids.add(wordId(w));
+  return ids;
+}
+
+/** Ids of the job's background words (see backgroundWordIds): left out of captions, ignored by the guard. */
+export function backgroundIds(job: Job): Set<string> {
+  if (!job.words?.length) return new Set();
+  return backgroundWordIds(job.words, wordBand(job), pinnedIds(job));
+}
+
+/** The job's words that aren't background: what captions show and what the word guard protects. */
+export function mainWords(job: Job): Word[] {
+  const bg = backgroundIds(job);
+  return (job.words ?? []).filter((w) => !bg.has(wordId(w)));
+}
+
+/** The job's background words in time order (kept on the job, left out of the captions). */
+export function backgroundWords(job: Job): Word[] {
+  const bg = backgroundIds(job);
+  return (job.words ?? []).filter((w) => bg.has(wordId(w))).sort((a, b) => a.start - b.start);
+}
+
+/**
+ * Keeps background words (by start time): pinned on the job, so they show in the captions and the word
+ * guard protects them; cuts are re-guarded and the lines refreshed around them.
+ */
+export function keepWords(job: Job, starts: number[]): Job {
+  const keptWords = [...new Set([...(job.keptWords ?? []), ...starts])].sort((a, b) => a - b);
+  const guarded = withWordGuard({ ...job, keptWords });
+  if (!guarded.words || !guarded.lines) return guarded;
+  return { ...guarded, lines: refreshLines(guarded.lines, guarded.words, guarded.cuts, backgroundIds(guarded)) };
+}
+
+/**
+ * Words measured by a re-read. A job whose words had no loudness (transcribed before background
+ * detection) is paused: nothing in its captions changes until the user moves the Background voices
+ * slider. `paused` says a notice is due.
+ */
+export function withMeasuredWords(job: Job, measured: Word[]): { job: Job; paused: boolean } {
+  const paused = !job.bgWordsPaused && !!job.words?.length && job.words.some((w) => w.db === undefined);
+  return { job: { ...job, words: measured, ...(paused ? { bgWordsPaused: true } : {}) }, paused };
+}
+
+/**
+ * Settings changed by the sliders, with the levels for them. Moving Background voices turns detection on
+ * for a paused job; the other sliders leave it as it is.
+ */
+export function withSettings(job: Job, patch: Partial<Settings>, levels: { mainDb?: number; silenceDb?: number }): Job {
+  const next: Job = { ...job, settings: { ...job.settings, ...patch }, mainDb: levels.mainDb, silenceDb: levels.silenceDb };
+  if ("background" in patch) delete next.bgWordsPaused;
+  return next;
+}
+
 /**
  * The word guard for a job with words: no cut covers a word (see guardWords; the job's min pause and
- * padding apply). Returns the same object when nothing changes.
+ * padding apply). Background words don't count. Returns the same object when nothing changes.
  */
 export function withWordGuard(job: Job): Job {
   if (!job.words?.length) return job;
-  const cuts = guardWords(job.cuts, job.words, job.settings.minPause, job.settings.padding, job.duration);
+  const cuts = guardWords(job.cuts, mainWords(job), job.settings.minPause, job.settings.padding, job.duration);
   return cuts.length === job.cuts.length && cuts.every((c, i) => c === job.cuts[i]) ? job : { ...job, cuts };
 }
 
@@ -159,10 +250,12 @@ export function advance(job: Job, event: JobEvent): Job {
     case "submitCuts":
       if (job.step !== "review-cuts" || job.hasAudio === false || nothingToExport(job)) return bad(job, ev);
       // Already transcribed (back from captions): the words cover the whole original timeline, so no
-      // re-transcribe; lines that now cross a cut are split there, the rest keep their edits.
+      // re-transcribe; lines that now cross a cut are split there, the rest keep their edits. Words that
+      // became background (or stopped being so) leave (or rejoin) the lines.
       if (job.words) {
         const guarded = withWordGuard(job);
-        const lines = job.lines ? splitAtCuts(job.lines, guarded.cuts) : groupWords(job.words, guarded.cuts);
+        const bg = backgroundIds(guarded);
+        const lines = job.lines ? refreshLines(job.lines, job.words, guarded.cuts, bg) : groupWords(job.words, guarded.cuts, undefined, bg);
         return { ...guarded, step: "review-captions", pendingHeavy: null, lines };
       }
       return { ...job, pendingHeavy: "transcribing" };

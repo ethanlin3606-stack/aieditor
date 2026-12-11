@@ -77,3 +77,17 @@ Deferred:
 - Dragging an edge scans every word on each move (fine at an hour of video).
 - Two tabs removing the same audio copy at once can leave a file until the 24 h clean-up.
 - Videos analysed before this update have no audio copy and still decode; re-adding the file creates one.
+
+## 2026-12-11 background voices
+
+Decisions:
+- Background voices are found by loudness relative to the main talker (90th percentile of speaking level); default 12 dB below, slider 6–30 dB or Off. No speaker-ID model, to keep it fast. A background voice as loud as the main talker is not detected.
+- A word counts as background only if it is above the silence level, below the background level, and no main-talker word is within 0.75 s of it. Background talk that overlaps the main talker stays in the captions.
+- Dropped background words are listed on the captions screen with Keep / Keep all; kept words and lines you edited are never dropped and are protected from cuts.
+- Videos added before this feature don't classify words until you move the Background voices slider.
+
+Deferred:
+- Editing a caption line can, in a chain of quiet words, turn a listed background word into a main word that isn't re-guarded until the next change (it would have been cut anyway).
+- The "detection paused for this video" notice is a 6-second message that doesn't name the video.
+- The main-talker level is for the whole file, so long music or laughter can raise it.
+- Kept words are matched by start time.

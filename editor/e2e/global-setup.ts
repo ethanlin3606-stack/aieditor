@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const FIXTURES = ["gaps.mp4", "noaudio.mp4", "long40.mp4"];
+const FIXTURES = ["gaps.mp4", "noaudio.mp4", "long40.mp4", "background.mp4"];
 
 /**
  * Generates the ffmpeg fixtures when any is missing (they are not committed).

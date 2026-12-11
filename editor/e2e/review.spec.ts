@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 const FIXTURES = join(fileURLToPath(new URL(".", import.meta.url)), "fixtures");
 const GAPS = join(FIXTURES, "gaps.mp4");
 const LONG = join(FIXTURES, "long40.mp4");
+const BACKGROUND = join(FIXTURES, "background.mp4");
 
 test.beforeEach(async ({ page }) => {
   page.on("console", (m) => console.log(`[browser] ${m.text()}`));
@@ -87,6 +88,75 @@ test("defaults: 3 s min pause and 0.25 s padding, so gaps.mp4's short pauses are
   await expect(page.getByLabel("Min pause")).toHaveValue("10");
   await page.getByLabel("Padding").fill("1");
   await expect(page.getByLabel("Padding")).toHaveValue("1");
+});
+
+test("background voices: a quiet voice behind the main talker is proposed as a cut and labelled; Off removes it", async ({ page }) => {
+  await open(page);
+  await page.locator("#add-input").setInputFiles(BACKGROUND);
+  const slider = page.getByLabel("Background voices");
+  await expect(slider).toBeEnabled({ timeout: 60_000 });
+  await expect(slider).toHaveValue("12");
+  await expect(slider).toHaveAttribute("min", "6");
+  // Main talker 0–2 and 6–8 s, a voice 15 dB quieter at 2–6 s, silence at 8–12 s.
+  await expect(cutRows(page)).toHaveCount(2);
+  const bgRow = cutRows(page).nth(0);
+  await expect(bgRow).toContainText("background voices");
+  await expect(bgRow).toContainText(/\((3\.[3-6]\d) s\)/); // 4 s minus 0.25 s padding each side
+  await expect(cutRows(page).nth(1)).not.toContainText("background voices"); // the silence at the end
+  await expect(page.locator(".legend")).toBeVisible();
+  await expect(page.locator(".legend")).toContainText("Background voices");
+  await expect(page.locator(".bg-lane")).toHaveAttribute("data-stretches", "1");
+  const box = await slider.boundingBox();
+  expect(box!.height).toBeGreaterThanOrEqual(44);
+
+  await slider.fill("31"); // the last position is Off
+  await expect(page.locator(".cut-settings")).toContainText("Off");
+  await expect(cutRows(page)).toHaveCount(1);
+  await expect(cutRows(page).nth(0)).not.toContainText("background voices");
+  await expect(page.locator(".legend")).toBeHidden();
+
+  await slider.fill("12");
+  await expect(cutRows(page)).toHaveCount(2);
+  await expect(cutRows(page).nth(0)).toContainText("background voices");
+});
+
+test("background voices: their words are left out of the captions and don't block the cut", async ({ page }) => {
+  await page.addInitScript(() => {
+    (globalThis as { __FAKE_ASR__?: unknown }).__FAKE_ASR__ = [
+      { text: "main", start: 0.5, end: 0.9 },
+      { text: "quiet", start: 3.5, end: 3.9 },
+      { text: "again", start: 6.5, end: 6.9 },
+    ];
+  });
+  await open(page);
+  await page.locator("#add-input").setInputFiles(BACKGROUND);
+  await expect(page.getByLabel("Background voices")).toBeEnabled({ timeout: 60_000 });
+  await expect(cutRows(page)).toHaveCount(2);
+  await page.getByRole("button", { name: "Approve all" }).click();
+  await page.getByRole("button", { name: /Next: captions/ }).click();
+  await expect(page.locator(".editor")).toContainText("Captions ready", { timeout: 30_000 });
+  const texts = () => page.locator(".caption-list input").evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value));
+  expect(await texts()).toEqual(["main", "again"]);
+  const left = page.locator(".background-words");
+  await expect(left).toContainText("1 word was left out as a background voice");
+  await expect(left).toContainText("0:03.5");
+  await expect(left).toContainText("quiet");
+  await expect(left).not.toContainText(/slider/i);
+  // The approved cut over the background voice is still whole: 4 s minus 0.25 s padding each side.
+  await page.getByRole("button", { name: "← Back to cuts" }).click();
+  await expect(cutRows(page)).toHaveCount(2);
+  await expect(cutRows(page).nth(0)).toHaveAttribute("data-state", "approved");
+  await expect(cutRows(page).nth(0)).toContainText(/\((3\.[3-6]\d) s\)/);
+  await page.getByRole("button", { name: /Next: captions/ }).click();
+  await expect(left).toBeVisible();
+
+  // Keep restores the word to the captions and the guard protects it (the approved cut is shortened).
+  const keep = page.getByRole("button", { name: "Keep “quiet” at 0:03.5" });
+  expect((await keep.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await keep.click();
+  await expect.poll(texts).toEqual(["main", "quiet", "again"]);
+  await expect(left).toBeHidden();
+  await expect(page.locator(".guard-note")).toContainText("1 cut you approved or adjusted was shortened or removed");
 });
 
 test("Approve all leaves declined cuts declined", async ({ page }) => {
