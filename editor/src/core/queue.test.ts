@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   advance,
-  backgroundBelowDb,
-  backgroundWordCount,
+  backgroundWords,
+  keepWords,
+  mainWords,
+  wordBand,
+  withMeasuredWords,
+  withSettings,
   jobKey,
   newJob,
   nextHeavy,
@@ -260,7 +264,7 @@ describe("withWordGuard", () => {
 });
 
 describe("background voices", () => {
-  // Main talker at -10 dB; a background word at -30 dB sits in the pause between "a" and "b".
+  // Main talker at -10 dB; a lone background word at -30 dB sits in the pause between "a" and "b".
   const words = [
     { text: "a", start: 1, end: 1.3, db: -10 },
     { text: "x", start: 3, end: 3.3, db: -30 },
@@ -269,6 +273,7 @@ describe("background voices", () => {
   const withWords = (background: number | null): Job => ({
     ...reviewCuts("a"),
     mainDb: -10,
+    silenceDb: -60,
     settings: { ...reviewCuts("a").settings, background },
     words,
     cuts: [{ id: "c", start: 1.55, end: 5.75, state: "pending", edited: false }],
@@ -281,10 +286,11 @@ describe("background voices", () => {
     expect(withSettingDefaults(off)).toBe(off);
   });
 
-  it("the background level is the main level minus the setting; Off or no main level gives null", () => {
-    expect(backgroundBelowDb(withWords(12))).toBe(-22);
-    expect(backgroundBelowDb(withWords(null))).toBeNull();
-    expect(backgroundBelowDb({ ...withWords(12), mainDb: undefined })).toBeNull();
+  it("the word band runs from the saved silence level to the main level minus the setting; Off or unknown gives null", () => {
+    expect(wordBand(withWords(12))).toEqual({ silenceDb: -60, belowDb: -22 });
+    expect(wordBand(withWords(null))).toBeNull();
+    expect(wordBand({ ...withWords(12), mainDb: undefined })).toBeNull();
+    expect(wordBand({ ...withWords(12), silenceDb: undefined })).toBeNull();
   });
 
   it("the word guard ignores background words", () => {
@@ -293,17 +299,89 @@ describe("background voices", () => {
     expect(withWordGuard(withWords(null)).cuts[0].start).toBeCloseTo(3.55);
   });
 
-  it("counts the words left out of the captions", () => {
-    expect(backgroundWordCount(withWords(12))).toBe(1);
-    expect(backgroundWordCount(withWords(null))).toBe(0);
+  it("the word guard protects a word measured as silence", () => {
+    const silent = { ...withWords(12), words: [words[0], { ...words[1], db: -90 }, words[2]] };
+    expect(withWordGuard(silent).cuts[0].start).toBeCloseTo(3.55);
   });
 
-  it("captions leave background words out; lowering the setting after Back to cuts restores them", () => {
+  it("lists the background words", () => {
+    expect(backgroundWords(withWords(12)).map((w) => w.text)).toEqual(["x"]);
+    expect(backgroundWords(withWords(null))).toEqual([]);
+  });
+
+  it("captions leave background words out; a higher setting after Back to cuts restores them; words stay on the job", () => {
     let j = advance(withWords(12), { type: "submitCuts" }); // has words: straight to captions
     expect(j.lines?.map((l) => l.text)).toEqual(["a", "b"]);
     j = advance(j, { type: "backToCuts" });
     j = advance({ ...j, settings: { ...j.settings, background: 30 }, cuts: [] }, { type: "submitCuts" });
     expect(j.lines?.map((l) => l.text)).toEqual(["a", "x", "b"]);
-    expect(j.words).toEqual(words); // never dropped from the job
+    expect(j.words).toEqual(words);
+  });
+
+  describe("Keep (pinning a background word)", () => {
+    const inCaptions = () => advance({ ...withWords(12), cuts: [{ id: "c", start: 1.55, end: 5.75, state: "approved", edited: false }] }, { type: "submitCuts" });
+
+    it("a kept word is pinned by start time, shown in the captions and protected by the guard", () => {
+      const j = keepWords(inCaptions(), [3]);
+      expect(j.keptWords).toEqual([3]);
+      expect(backgroundWords(j)).toEqual([]);
+      expect(mainWords(j).map((w) => w.text)).toEqual(["a", "x", "b"]);
+      expect(j.lines?.map((l) => l.text)).toEqual(["a", "x", "b"]);
+      expect(j.cuts[0].start).toBeCloseTo(3.55); // the cut no longer covers "x"
+    });
+
+    it("Keep all pins every background word; keeping twice doesn't duplicate", () => {
+      const j = keepWords(keepWords(inCaptions(), [3]), backgroundWords(withWords(6)).map((w) => w.start));
+      expect(j.keptWords).toEqual([3]);
+    });
+
+    it("a kept word stays kept after the setting changes", () => {
+      const j = keepWords(inCaptions(), [3]);
+      expect(backgroundWords({ ...j, settings: { ...j.settings, background: 6 } })).toEqual([]);
+    });
+
+    it("a word in a line the user edited is never background", () => {
+      const off = advance(withWords(null), { type: "submitCuts" });
+      const lines = off.lines!.map((l) => (l.text === "x" ? { ...l, text: "X!" } : l));
+      const j = { ...off, lines, settings: { ...off.settings, background: 12 } };
+      expect(backgroundWords(j)).toEqual([]);
+    });
+  });
+
+  describe("jobs from before this feature", () => {
+    const legacy = (): Job => ({ ...withWords(12), words: words.map(({ db: _db, ...w }) => w) });
+
+    it("words with no loudness are never background and the guard treats them as main", () => {
+      expect(backgroundWords(legacy())).toEqual([]);
+      expect(withWordGuard(legacy()).cuts[0].start).toBeCloseTo(3.55);
+    });
+
+    it("a re-read that measures their words pauses detection for the captions (one notice)", () => {
+      const { job, paused } = withMeasuredWords(legacy(), words);
+      expect(paused).toBe(true);
+      expect(job.bgWordsPaused).toBe(true);
+      expect(job.words).toEqual(words);
+      expect(backgroundWords(job)).toEqual([]);
+      expect(withWordGuard(job).cuts[0].start).toBeCloseTo(3.55);
+      // A job whose words already had loudness isn't paused.
+      expect(withMeasuredWords(withWords(12), words).paused).toBe(false);
+    });
+
+    it("moving the Background voices slider on that job turns detection on; other sliders don't", () => {
+      const { job } = withMeasuredWords(legacy(), words);
+      const levels = { mainDb: -10, silenceDb: -60 };
+      expect(withSettings(job, { minPause: 2 }, levels).bgWordsPaused).toBe(true);
+      const moved = withSettings(job, { background: 12 }, levels);
+      expect(moved.bgWordsPaused).toBeUndefined();
+      expect(backgroundWords(moved).map((w) => w.text)).toEqual(["x"]);
+    });
+
+    it("withSettings saves the levels and the merged settings", () => {
+      const j = withSettings(withWords(12), { sensitivity: 0.8 }, { mainDb: -9, silenceDb: -50 });
+      expect(j.settings.sensitivity).toBe(0.8);
+      expect(j.settings.minPause).toBe(3);
+      expect(j.mainDb).toBe(-9);
+      expect(j.silenceDb).toBe(-50);
+    });
   });
 });

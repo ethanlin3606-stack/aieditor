@@ -35,28 +35,64 @@ function makeLine(words: Word[]): CaptionLine {
   };
 }
 
+/** A word's identity across saves (word objects are copied by IndexedDB). */
+export const wordId = (w: Word) => `${w.start}|${w.end}|${w.text}`;
+
 /**
- * A background word: its own loudness is below `backgroundBelowDb` (the main talker's level minus the
- * "Background voices" setting; null is Off). A word with no measured loudness never is.
+ * The loudness band of possible background words: at or above `silenceDb` (a word measured as silence
+ * is soft speech or a timing spilling into a pause, never background) and below `belowDb` (the main
+ * talker's level minus the "Background voices" setting). Null: Off, or the levels aren't known.
  */
-export function isBackgroundWord(w: Word, backgroundBelowDb: number | null): boolean {
-  return backgroundBelowDb !== null && w.db !== undefined && w.db < backgroundBelowDb;
+export type WordBand = { silenceDb: number; belowDb: number };
+
+export function inBackgroundBand(w: Word, band: WordBand | null): boolean {
+  return band !== null && w.db !== undefined && w.db >= band.silenceDb && w.db < band.belowDb;
 }
 
-/** The words that are not background (same objects, same order). */
-export function foregroundWords(words: Word[], backgroundBelowDb: number | null): Word[] {
-  return backgroundBelowDb === null ? words : words.filter((w) => !isBackgroundWord(w, backgroundBelowDb));
+/** A quiet word this close (s) to a main-talker word is the main talker trailing off, not background. */
+export const MAIN_NEIGHBOUR_SEC = 0.75;
+
+/**
+ * Ids (wordId) of the background words: in the band, not pinned, and no main-talker word (any word out
+ * of the band, or pinned) starts or ends within 0.75 s of it on either side. Soft trailing words sit next
+ * to main speech; background chatter fills the pauses.
+ */
+export function backgroundWordIds(words: Word[], band: WordBand | null, pinned: ReadonlySet<string> = new Set()): Set<string> {
+  const out = new Set<string>();
+  if (!band) return out;
+  const isCand = (w: Word) => inBackgroundBand(w, band) && !pinned.has(wordId(w));
+  const main = words.filter((w) => !isCand(w)).sort((a, b) => a.start - b.start);
+  const maxEnd: number[] = [];
+  main.forEach((m, i) => maxEnd.push(Math.max(i ? maxEnd[i - 1] : -Infinity, m.end, m.start)));
+  for (const w of words) {
+    if (!isCand(w)) continue;
+    const lo = w.start - MAIN_NEIGHBOUR_SEC;
+    const hi = Math.max(w.end, w.start) + MAIN_NEIGHBOUR_SEC;
+    // Main words starting at or before `hi`; one of them is near when its end reaches `lo`.
+    let n = 0;
+    for (let top = main.length; n < top; ) {
+      const m = (n + top) >> 1;
+      if (main[m].start <= hi) n = m + 1;
+      else top = m;
+    }
+    if (n === 0 || maxEnd[n - 1] < lo) out.add(wordId(w));
+  }
+  return out;
 }
+
+/** Whether a line's text was edited by the user (it no longer matches its words). */
+const isEdited = (l: CaptionLine) => l.text !== joinText(l.words);
 
 /**
  * Groups words into short lines; new line at maxWords, maxDur, a gap > 0.6 s, or an approved cut between
- * words. Background words (see isBackgroundWord) are left out.
+ * words. Words in `background` (ids from backgroundWordIds) are left out.
  */
-export function groupWords(words: Word[], cuts: Cut[], opts: GroupOpts = DEFAULT_OPTS, backgroundBelowDb: number | null = null): CaptionLine[] {
+export function groupWords(words: Word[], cuts: Cut[], opts: GroupOpts = DEFAULT_OPTS, background: ReadonlySet<string> = new Set()): CaptionLine[] {
   const approved = cuts.filter((c) => c.state === "approved");
   const groups: Word[][] = [];
   let cur: Word[] = [];
-  for (const word of foregroundWords(words, backgroundBelowDb)) {
+  for (const word of words) {
+    if (background.size && background.has(wordId(word))) continue;
     if (cur.length) {
       const prev = cur[cur.length - 1];
       const split =
@@ -138,21 +174,18 @@ export function splitAtCuts(lines: CaptionLine[], cuts: Cut[]): CaptionLine[] {
   return changed ? dedupeIds(out) : lines;
 }
 
-const wordId = (w: Word) => `${w.start}|${w.end}|${w.text}`;
-
 /**
- * After the cuts or the "Background voices" setting changed (back from captions to cut review): lines
- * whose words are all still foreground are kept as they are (edits and nudges included); the other lines'
- * foreground words, and words no longer background, are grouped afresh between them (edits on a line
- * that lost words are lost). Then lines crossing an approved cut are split (splitAtCuts). Returns `lines`
- * itself when nothing changes.
+ * After the cuts or the background words changed (back from captions to cut review, or a word kept):
+ * lines the user edited, and lines whose words are all still shown, are kept as they are (edits and
+ * nudges included); the other lines' shown words, and words no longer background, are grouped afresh
+ * between them. Then lines crossing an approved cut are split (splitAtCuts). Returns `lines` itself when
+ * nothing changes.
  */
-export function refreshLines(lines: CaptionLine[], words: Word[], cuts: Cut[], backgroundBelowDb: number | null): CaptionLine[] {
-  const fg = foregroundWords([...words].sort((a, b) => a.start - b.start), backgroundBelowDb);
-  const fgIds = new Set(fg.map(wordId));
-  const kept = lines.filter((l) => l.words.every((x) => fgIds.has(wordId(x))));
+export function refreshLines(lines: CaptionLine[], words: Word[], cuts: Cut[], background: ReadonlySet<string>): CaptionLine[] {
+  const kept = lines.filter((l) => isEdited(l) || l.words.every((x) => !background.has(wordId(x))));
   const inKept = new Set(kept.flatMap((l) => l.words.map(wordId)));
-  if (kept.length === lines.length && fg.every((x) => inKept.has(wordId(x)))) return splitAtCuts(lines, cuts);
+  const shown = [...words].sort((a, b) => a.start - b.start).filter((x) => inKept.has(wordId(x)) || !background.has(wordId(x)));
+  if (kept.length === lines.length && shown.every((x) => inKept.has(wordId(x)))) return splitAtCuts(lines, cuts);
   // Loose words are grouped in runs between kept words, so a new line never spans a kept one.
   const fresh: CaptionLine[] = [];
   let run: Word[] = [];
@@ -160,7 +193,7 @@ export function refreshLines(lines: CaptionLine[], words: Word[], cuts: Cut[], b
     if (run.length) fresh.push(...groupWords(run, cuts));
     run = [];
   };
-  for (const x of fg) {
+  for (const x of shown) {
     if (inKept.has(wordId(x))) flush();
     else run.push(x);
   }

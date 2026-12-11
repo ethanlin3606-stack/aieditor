@@ -8,8 +8,10 @@ import {
   newJob,
   nextHeavy,
   nothingToExport,
-  backgroundBelowDb,
+  backgroundIds,
+  keepWords,
   mainWords,
+  withMeasuredWords,
   rekey,
   restoreCandidate,
   type HeavyStep,
@@ -55,6 +57,9 @@ type Editor = {
   /** This screen has shown the job's word-guard notice (it is cleared when the screen goes). */
   shownGuard?: boolean;
 };
+
+/** Told once when a re-read measured the words of a job transcribed before background detection existed. */
+export const BG_PAUSED = "Background-voice detection is off for this video's captions until you move the Background voices slider.";
 
 const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv)$/i;
 const isVideo = (f: File) => f.type.startsWith("video/") || VIDEO_EXT.test(f.name);
@@ -183,7 +188,16 @@ class App {
     const prev = this.jobs[i];
     // Once there are words, no cut may cover one: checked whenever the cuts, words or settings change
     // (edits, re-proposals, a re-read), not on every caption keystroke.
-    if (!prev || prev.cuts !== job.cuts || prev.words !== job.words || prev.settings !== job.settings) {
+    if (
+      !prev ||
+      prev.cuts !== job.cuts ||
+      prev.words !== job.words ||
+      prev.settings !== job.settings ||
+      prev.keptWords !== job.keptWords ||
+      prev.bgWordsPaused !== job.bgWordsPaused ||
+      prev.mainDb !== job.mainDb ||
+      prev.silenceDb !== job.silenceDb
+    ) {
       const before = job.cuts;
       job = withWordGuard(job);
       this.noteGuard(job.key, guardChanges(before, job.cuts));
@@ -504,9 +518,15 @@ class App {
           // Use the job as it is now: the user may have decided more cuts while this ran.
           const s = cur.settings;
           const cuts = reproposeCuts(cur.cuts, quietRanges(sa, s), a.duration, s.padding);
-          // Words from before (back from captions) get their loudness now if they lacked it.
-          const words = cur.words?.some((w) => w.db === undefined) ? withLoudness(sa, cur.words) : cur.words;
-          this.commit({ ...cur, duration: a.duration, hasAudio: a.hasAudio, loudness: a.loudness, mainDb: this.mainDb(sa, s), cuts, words });
+          // Words from before (back from captions) get their loudness now if they lacked it. Words from before
+          // background detection existed are not classified until the user moves its slider (said once).
+          let next: Job = { ...cur, duration: a.duration, hasAudio: a.hasAudio, loudness: a.loudness, ...this.levels(sa, s), cuts };
+          if (cur.words?.some((w) => w.db === undefined)) {
+            const m = withMeasuredWords(next, withLoudness(sa, cur.words));
+            next = m.job;
+            if (m.paused) this.showFlash(BG_PAUSED);
+          }
+          this.commit(next);
         },
         (err) => {
           if (!live()) return;
@@ -530,9 +550,10 @@ class App {
     return "Settings are locked: the sound analysis isn't stored on this device. Your cuts and decisions are kept.";
   }
 
-  /** The main talker's level for these settings, as saved on the job (undefined when there's no sound). */
-  private mainDb(sa: SilenceAnalysis, s: Job["settings"]): number | undefined {
-    return talkerLevels(sa, s.sensitivity, s.background).mainDb ?? undefined;
+  /** The main talker's and the silence level for these settings, as saved on the job (mainDb undefined without sound). */
+  private levels(sa: SilenceAnalysis, s: Job["settings"]): { mainDb?: number; silenceDb: number } {
+    const l = talkerLevels(sa, s.sensitivity, s.background);
+    return { mainDb: l.mainDb ?? undefined, silenceDb: l.silenceDb };
   }
 
   private async runAnalysis({ job, file, signal, progress }: RunCtx): Promise<Partial<Job>> {
@@ -547,7 +568,7 @@ class App {
     const cuts = job.cuts.length
       ? reproposeCuts(job.cuts, silences, a.duration, s.padding)
       : proposeCuts(silences, a.duration, s.padding);
-    return { duration: a.duration, hasAudio: a.hasAudio, loudness: a.loudness, mainDb: this.mainDb(sa, s), cuts };
+    return { duration: a.duration, hasAudio: a.hasAudio, loudness: a.loudness, ...this.levels(sa, s), cuts };
   }
 
   private async runTranscription({ job, file, signal, progress }: RunCtx): Promise<Partial<Job>> {
@@ -581,7 +602,7 @@ class App {
     // cuts, without background words.
     const withWords = { ...job, words };
     const cuts = guardWords(job.cuts, mainWords(withWords), job.settings.minPause, job.settings.padding, job.duration);
-    return { words, skipped, cuts, lines: groupWords(words, cuts, undefined, backgroundBelowDb(withWords)) };
+    return { words, skipped, cuts, lines: groupWords(words, cuts, undefined, backgroundIds(withWords)) };
   }
 
   private async runExport({ job, file, signal, progress }: RunCtx): Promise<Partial<Job>> {
@@ -838,6 +859,13 @@ class App {
       capMessage: (j) => this.capMessage(j),
       exportJob: (k, withCaptions) => this.requestExport(k, withCaptions),
       backToCuts: (k) => this.apply(k, { type: "backToCuts" }),
+      keepWords: (k, starts) => {
+        const job = this.get(k);
+        if (!job) return;
+        const next = keepWords(job, starts);
+        this.noteGuard(k, guardChanges(job.cuts, next.cuts)); // a kept word inside an approved cut shortens it
+        this.commit(next);
+      },
     }, player);
     el.append(captions.el);
     editor.captions = captions;

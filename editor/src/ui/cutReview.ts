@@ -1,6 +1,6 @@
 // Cut review: loudness wave + timeline with draggable cut edges, live settings, summary and the cut list.
 import { clampToWords, coveredFraction, outputDuration, reproposeCuts, setEdges, setState, type Cut, type CutState } from "../core/cuts";
-import { mainWords, nothingToExport, type Job, type Settings } from "../core/queue";
+import { mainWords, nothingToExport, withSettings, type Job, type Settings } from "../core/queue";
 import { backgroundRanges, quietRanges, talkerLevels, type SilenceAnalysis } from "../core/silence";
 import type { Range } from "../core/types";
 import { fmtDur, fmtTime, h } from "./dom";
@@ -301,8 +301,9 @@ export class CutReview {
     const settings = { ...job.settings, ...patch };
     // One pass over the windows; the floor and the loudness histogram are cached per analysis.
     const silences = quietRanges(a, settings);
-    const mainDb = talkerLevels(a, settings.sensitivity, settings.background).mainDb ?? undefined;
-    this.host.update({ ...job, settings, mainDb, cuts: reproposeCuts(job.cuts, silences, job.duration, settings.padding) });
+    const l = talkerLevels(a, settings.sensitivity, settings.background);
+    const next = withSettings(job, patch, { mainDb: l.mainDb ?? undefined, silenceDb: l.silenceDb });
+    this.host.update({ ...next, cuts: reproposeCuts(job.cuts, silences, job.duration, settings.padding) });
   }
 
   private onListClick(e: Event): void {

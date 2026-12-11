@@ -7,10 +7,12 @@ import {
   editText,
   groupWords,
   linesForOutput,
-  isBackgroundWord,
+  backgroundWordIds,
+  inBackgroundBand,
   mergeWithNext,
   nudge,
   refreshLines,
+  wordId,
   splitAtCuts,
   splitLine,
   type Word,
@@ -260,7 +262,7 @@ describe("splitAtCuts (cuts changed after captions)", () => {
 
 describe("background words (quiet voices behind the main talker)", () => {
   const lw = (text: string, start: number, end: number, db?: number): Word => ({ text, start, end, ...(db === undefined ? {} : { db }) });
-  // Main talker at -10 dB says a b c; a background voice at -30 dB says x y; then d e f.
+  // Main talker at -10 dB says a b c; 1 s later a background voice at -30 dB says x y; 1.35 s later d e f.
   const words = [
     lw("a", 0, 0.25, -10),
     lw("b", 0.4, 0.65, -10),
@@ -271,46 +273,78 @@ describe("background words (quiet voices behind the main talker)", () => {
     lw("e", 4.4, 4.65, -10),
     lw("f", 4.8, 5.05, -10),
   ];
-  const below = -22; // main level -10 minus the 12 dB default
+  const band = { silenceDb: -60, belowDb: -22 }; // main level -10 minus the 12 dB default; silence below -60
+  const bg = backgroundWordIds(words, band);
+  const ids = (ws: Word[]) => new Set(ws.map(wordId));
 
-  it("a word is background when its loudness is below the background level; no loudness or Off never is", () => {
-    expect(isBackgroundWord(lw("x", 0, 1, -22.01), below)).toBe(true);
-    expect(isBackgroundWord(lw("x", 0, 1, -22), below)).toBe(false);
-    expect(isBackgroundWord(lw("x", 0, 1), below)).toBe(false);
-    expect(isBackgroundWord(lw("x", 0, 1, -30), null)).toBe(false);
+  it("the band: at or above the silence level and below the background level; no loudness or Off never", () => {
+    expect(inBackgroundBand(lw("x", 0, 1, -22.01), band)).toBe(true);
+    expect(inBackgroundBand(lw("x", 0, 1, -22), band)).toBe(false);
+    expect(inBackgroundBand(lw("x", 0, 1, -60), band)).toBe(true);
+    expect(inBackgroundBand(lw("x", 0, 1), band)).toBe(false);
+    expect(inBackgroundBand(lw("x", 0, 1, -30), null)).toBe(false);
+  });
+
+  it("a word measured as silence is never background (soft speech, timings spilling into a pause)", () => {
+    const ws = [lw("a", 0, 0.3, -10), lw("hm", 3, 3.3, -90), lw("b", 6, 6.3, -10)];
+    expect(backgroundWordIds(ws, band).size).toBe(0);
+  });
+
+  it("a soft trailing word right after loud words stays the main talker's", () => {
+    const ws = [lw("so", 0, 0.3, -10), lw("I", 0.35, 0.5, -10), lw("guess", 0.9, 1.2, -28)];
+    expect(backgroundWordIds(ws, band).size).toBe(0);
+    // Within 0.75 s before a main word counts too.
+    expect(backgroundWordIds([lw("well", 0, 0.3, -28), lw("yes", 1.0, 1.3, -10)], band).size).toBe(0);
+  });
+
+  it("a lone quiet word 2 s from any main word is background", () => {
+    const ws = [lw("a", 0, 0.3, -10), lw("psst", 2.3, 2.6, -30), lw("b", 4.6, 4.9, -10)];
+    expect(backgroundWordIds(ws, band)).toEqual(ids([ws[1]]));
+  });
+
+  it("quiet words next to each other don't protect one another", () => {
+    expect(bg).toEqual(ids([words[3], words[4]]));
+  });
+
+  it("pinned words are never background, and count as main for their neighbours", () => {
+    expect(backgroundWordIds(words, band, ids([words[3]])).size).toBe(0);
   });
 
   it("groupWords leaves background words out of the lines", () => {
-    const lines = groupWords(words, [], undefined, below);
-    expect(lines.map((l) => l.text)).toEqual(["a b c", "d e f"]);
-    expect(groupWords(words, [], undefined, null).map((l) => l.text)).toEqual(["a b c", "x y", "d e f"]);
+    expect(groupWords(words, [], undefined, bg).map((l) => l.text)).toEqual(["a b c", "d e f"]);
+    expect(groupWords(words, []).map((l) => l.text)).toEqual(["a b c", "x y", "d e f"]);
   });
 
   it("refreshLines keeps the lines (and their edits) when the background words are unchanged", () => {
-    const lines = editText(groupWords(words, [], undefined, below), "l0", "A B C");
-    expect(refreshLines(lines, words, [], below)).toBe(lines);
+    const lines = editText(groupWords(words, [], undefined, bg), "l0", "A B C");
+    expect(refreshLines(lines, words, [], bg)).toBe(lines);
   });
 
-  it("refreshLines restores background words when the setting is lowered or Off, keeping other lines' edits", () => {
-    const lines = editText(groupWords(words, [], undefined, below), "l0", "A B C");
-    const out = refreshLines(lines, words, [], null);
+  it("refreshLines restores words that are no longer background, keeping other lines' edits", () => {
+    const lines = editText(groupWords(words, [], undefined, bg), "l0", "A B C");
+    const out = refreshLines(lines, words, [], new Set());
     expect(out.map((l) => l.text)).toEqual(["A B C", "x y", "d e f"]);
     expect(out[0]).toBe(lines[0]);
     expect(new Set(out.map((l) => l.id)).size).toBe(3);
   });
 
-  it("refreshLines takes words that became background out (a line left empty goes)", () => {
-    const lines = groupWords(words, [], undefined, null);
-    const out = refreshLines(lines, words, [], below);
+  it("refreshLines takes words that became background out of unedited lines (an empty line goes)", () => {
+    const out = refreshLines(groupWords(words, []), words, [], bg);
     expect(out.map((l) => l.text)).toEqual(["a b c", "d e f"]);
   });
 
-  it("refreshLines regroups a line that lost some words, and splits at new approved cuts", () => {
-    // One line "c x y" (main + background) can only come from Off; at -22 c stays, x y go.
-    const mixed = groupWords([words[2], words[3], words[4]], [], { maxWords: 3, maxDur: 3 }, null);
-    const out = refreshLines(mixed, [words[2], words[3], words[4]], [], below);
-    expect(out.map((l) => l.text)).toEqual(["c"]);
-    const lines = groupWords(words, [], undefined, below);
-    expect(refreshLines(lines, words, [cut(0.27, 0.38)], below).map((l) => l.text)).toEqual(["a", "b c", "d e f"]);
+  it("refreshLines never takes words out of a line whose text the user edited", () => {
+    const lines = editText(groupWords(words, []), "l2000", "X Y!");
+    const out = refreshLines(lines, words, [], bg);
+    expect(out.map((l) => l.text)).toEqual(["a b c", "X Y!", "d e f"]);
+    expect(out[1]).toBe(lines[1]);
+  });
+
+  it("refreshLines regroups an unedited line that lost some words, and splits at new approved cuts", () => {
+    const three = [words[2], words[3], words[4]];
+    const mixed = groupWords(three, [], { maxWords: 3, maxDur: 3 });
+    expect(refreshLines(mixed, three, [], ids([words[3], words[4]])).map((l) => l.text)).toEqual(["c"]);
+    const lines = groupWords(words, [], undefined, bg);
+    expect(refreshLines(lines, words, [cut(0.27, 0.38)], bg).map((l) => l.text)).toEqual(["a", "b c", "d e f"]);
   });
 });

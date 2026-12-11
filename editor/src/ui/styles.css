@@ -501,6 +501,33 @@ body.dragging .shell::after {
   background: repeating-linear-gradient(-45deg, var(--bg-voice) 0 2px, color-mix(in srgb, var(--bg-voice) 30%, transparent) 2px 6px);
   outline: 1px solid var(--bg-voice);
 }
+.bg-word-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.bg-word-head p {
+  margin: 0;
+  flex: 1 1 16em;
+}
+.bg-word-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+.bg-word-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.bg-word-time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
 .cut-tag {
   margin-left: 8px;
   padding: 1px 6px;

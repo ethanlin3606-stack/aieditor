@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { asrLabel, backgroundText, skippedText, splitIndex, trackAsr } from "./captionReview";
+import { asrLabel, backgroundHeading, skippedText, splitIndex, trackAsr } from "./captionReview";
 
 describe("trackAsr", () => {
   it("keeps the max so far within a phase (per-file download progress can go backwards)", () => {
@@ -48,9 +48,10 @@ describe("skippedText", () => {
   });
 });
 
-describe("backgroundText", () => {
-  it("says how many background words were left out and how to bring them back", () => {
-    expect(backgroundText(1)).toBe("1 word from background voices is left out of the captions. To bring it back, go back to cuts and move “Background voices” toward Off.");
-    expect(backgroundText(3)).toBe("3 words from background voices are left out of the captions. To bring them back, go back to cuts and move “Background voices” toward Off.");
+describe("backgroundHeading", () => {
+  it("says how many words were left out as background voices, with no slider advice", () => {
+    expect(backgroundHeading(1)).toBe("1 word was left out as a background voice. Keep it if it is the main talker's speech.");
+    expect(backgroundHeading(3)).toBe("3 words were left out as background voices. Keep any that are the main talker's speech.");
+    expect(backgroundHeading(3)).not.toMatch(/slider/i);
   });
 });

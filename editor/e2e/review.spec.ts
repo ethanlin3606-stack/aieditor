@@ -135,14 +135,28 @@ test("background voices: their words are left out of the captions and don't bloc
   await page.getByRole("button", { name: "Approve all" }).click();
   await page.getByRole("button", { name: /Next: captions/ }).click();
   await expect(page.locator(".editor")).toContainText("Captions ready", { timeout: 30_000 });
-  const texts = await page.locator(".caption-list input").evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value));
-  expect(texts).toEqual(["main", "again"]);
-  await expect(page.locator(".background-words")).toContainText("1 word from background voices is left out");
-  // The approved cut over the background voice is still whole: 12 s − 3.5 s − 3.75 s = 4.75 s.
+  const texts = () => page.locator(".caption-list input").evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value));
+  expect(await texts()).toEqual(["main", "again"]);
+  const left = page.locator(".background-words");
+  await expect(left).toContainText("1 word was left out as a background voice");
+  await expect(left).toContainText("0:03.5");
+  await expect(left).toContainText("quiet");
+  await expect(left).not.toContainText(/slider/i);
+  // The approved cut over the background voice is still whole: 4 s minus 0.25 s padding each side.
   await page.getByRole("button", { name: "← Back to cuts" }).click();
   await expect(cutRows(page)).toHaveCount(2);
   await expect(cutRows(page).nth(0)).toHaveAttribute("data-state", "approved");
   await expect(cutRows(page).nth(0)).toContainText(/\((3\.[3-6]\d) s\)/);
+  await page.getByRole("button", { name: /Next: captions/ }).click();
+  await expect(left).toBeVisible();
+
+  // Keep restores the word to the captions and the guard protects it (the approved cut is shortened).
+  const keep = page.getByRole("button", { name: "Keep “quiet” at 0:03.5" });
+  expect((await keep.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await keep.click();
+  await expect.poll(texts).toEqual(["main", "quiet", "again"]);
+  await expect(left).toBeHidden();
+  await expect(page.locator(".guard-note")).toContainText("1 cut you approved or adjusted was shortened or removed");
 });
 
 test("Approve all leaves declined cuts declined", async ({ page }) => {
